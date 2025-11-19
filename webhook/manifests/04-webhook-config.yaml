@@ -1,0 +1,103 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: azure-otel-webhook
+  annotations:
+    cert-manager.io/inject-ca-from: monitoring/azure-otel-webhook-cert
+webhooks:
+  - name: collector.monitoring.azure.com
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    clientConfig:
+      service:
+        name: azure-otel-webhook
+        namespace: monitoring
+        path: /validate
+      caBundle: ${CA_BUNDLE} # Will be replaced by cert-manager or setup script
+    rules:
+      - apiGroups: ["monitoring.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["collectors"]
+        scope: "Namespaced"
+    failurePolicy: Fail
+    timeoutSeconds: 10
+
+  - name: scrapeconfig.monitoring.azure.com
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    clientConfig:
+      service:
+        name: azure-otel-webhook
+        namespace: monitoring
+        path: /validate
+      caBundle: ${CA_BUNDLE}
+    rules:
+      - apiGroups: ["monitoring.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["scrapeconfigs"]
+        scope: "Namespaced"
+    failurePolicy: Fail
+    timeoutSeconds: 10
+
+  - name: storage.monitoring.azure.com
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    clientConfig:
+      service:
+        name: azure-otel-webhook
+        namespace: monitoring
+        path: /validate
+      caBundle: ${CA_BUNDLE}
+    rules:
+      - apiGroups: ["monitoring.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["storages"]
+        scope: "Namespaced"
+    failurePolicy: Fail
+    timeoutSeconds: 10
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: azure-otel-webhook
+  annotations:
+    cert-manager.io/inject-ca-from: monitoring/azure-otel-webhook-cert
+webhooks:
+  - name: collector.monitoring.azure.com
+    admissionReviewVersions: ["v1"]
+    sideEffects: NoneOnDryRun # Creates ConfigMaps
+    clientConfig:
+      service:
+        name: azure-otel-webhook
+        namespace: monitoring
+        path: /mutate
+      caBundle: ${CA_BUNDLE}
+    rules:
+      - apiGroups: ["monitoring.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["collectors"]
+        scope: "Namespaced"
+    failurePolicy: Fail
+    timeoutSeconds: 10
+
+  - name: scrapeconfig.monitoring.azure.com
+    admissionReviewVersions: ["v1"]
+    sideEffects: NoneOnDryRun # Updates ConfigMaps
+    clientConfig:
+      service:
+        name: azure-otel-webhook
+        namespace: monitoring
+        path: /mutate
+      caBundle: ${CA_BUNDLE}
+    rules:
+      - apiGroups: ["monitoring.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["scrapeconfigs"]
+        scope: "Namespaced"
+    failurePolicy: Fail
+    timeoutSeconds: 10

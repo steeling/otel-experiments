@@ -1,0 +1,375 @@
+# AlertRule CRD - Defines alerting conditions
+# Part of the Azure OTel monitoring platform
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: example-alert
+  namespace: monitoring
+spec:
+  # ==========================================
+  # Target Configuration
+  # ==========================================
+  # What service/component this alert monitors
+  for: payment-service  # Optional - for organization
+
+  # ==========================================
+  # Alert Definition
+  # ==========================================
+  alert:
+    # Display name
+    name: "High Error Rate"
+
+    # Severity level
+    severity: critical  # info | warning | critical
+
+    # Folder in Grafana (optional)
+    folder: "Azure OTel Alerts"
+
+    # ==========================================
+    # Data Source Configuration
+    # ==========================================
+    datasource:
+      # Type: clickhouse | prometheus | loki | tempo | pyroscope | datadog
+      type: clickhouse
+
+      # Name/UID of datasource in Grafana
+      # If using StorageProvider, this is auto-populated
+      name: ClickHouse
+
+      # Reference to StorageProvider CRD
+      storageProviderRef:
+        name: managed-clickhouse
+
+    # ==========================================
+    # Query Configuration
+    # ==========================================
+    # Simple single query
+    query: |
+      SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    # OR multiple queries (for complex alerts)
+    # queries:
+    #   - name: error_rate
+    #     datasource:
+    #       type: clickhouse
+    #       name: ClickHouse
+    #     query: |
+    #       SELECT countIf(status='ERROR') * 100.0 / count() as value
+    #       FROM otel.otel_traces
+    #       WHERE service = '${service}' AND time >= now() - INTERVAL 5 MINUTE
+    #
+    #   - name: latency_p95
+    #     datasource:
+    #       type: clickhouse
+    #       name: ClickHouse
+    #     query: |
+    #       SELECT quantile(0.95)(Duration) / 1000000 as value
+    #       FROM otel.otel_traces
+    #       WHERE service = '${service}' AND time >= now() - INTERVAL 5 MINUTE
+
+    # ==========================================
+    # Condition Configuration
+    # ==========================================
+    condition:
+      # Simple threshold
+      type: threshold  # threshold | range | expression | no_data
+      operator: gt     # gt | gte | lt | lte | eq | ne
+      value: 5.0
+
+      # OR complex expression (for multi-query alerts)
+      # type: expression
+      # expression: "error_rate > 5 AND latency_p95 > 1000"
+
+      # OR range check
+      # type: range
+      # min: 0
+      # max: 100
+
+    # How long the condition must be true before firing
+    for: 5m
+
+    # ==========================================
+    # Evaluation Configuration
+    # ==========================================
+    # How often to evaluate this rule
+    evaluationInterval: 1m  # Default: 1m
+
+    # ==========================================
+    # Annotations (metadata/enrichment)
+    # ==========================================
+    annotations:
+      # Summary shown in alert
+      summary: "Error rate is {{ $value }}% for payment-service"
+
+      # Detailed description
+      description: |
+        Service payment-service has an error rate of {{ $value }}%
+        This exceeds the threshold of 5%.
+
+        Current value: {{ $value }}%
+        Threshold: 5%
+        Duration: {{ $duration }}
+
+      # Runbook link
+      runbook: "https://runbooks.company.com/high-error-rate"
+
+      # Dashboard link
+      dashboard: "https://grafana/d/azure-otel-unified?var-service=payment-service"
+
+      # Custom links to observability data
+      links:
+        logs: "https://grafana/d/azure-otel-logs-explorer?var-service=payment-service&var-severity=ERROR"
+        traces: "https://grafana/d/azure-otel-trace-analytics?var-service=payment-service&var-status=error"
+        profiles: "https://grafana/d/azure-otel-profiles?var-service=payment-service"
+
+    # ==========================================
+    # Labels (for routing/grouping)
+    # ==========================================
+    labels:
+      team: payments
+      severity: critical
+      signal_type: traces
+      service: payment-service
+      environment: production
+
+  # ==========================================
+  # Provider Configuration
+  # ==========================================
+  # Optional: specify which alerting provider to use for this alert
+  # If not specified, uses the default provider in the namespace
+  alertingProviderRef:
+    name: grafana  # Name of AlertingProvider CRD (e.g., grafana, alertmanager, custom-webhook)
+
+  # ==========================================
+  # Notification Configuration
+  # ==========================================
+  # Reference to NotificationPolicy (optional - uses default if not specified)
+  notificationPolicyRef:
+    name: team-payments-policy
+
+  # OR inline notification config (simpler, for single alerts)
+  # notifications:
+  #   contactPoints:
+  #     - name: slack-payments
+  #     - name: pagerduty-payments
+
+# ==========================================
+# Status (populated by controller)
+# ==========================================
+status:
+  phase: Active  # Pending | Active | Failed | Paused
+
+  # UID in Grafana
+  grafanaUID: "abc123def456"
+
+  # Last evaluation time
+  lastEvaluated: "2024-01-15T10:30:00Z"
+
+  # Current state
+  state: OK  # OK | Pending | Alerting | NoData | Error
+
+  # Error message if failed
+  message: ""
+
+  # Alert history (last 10 state changes)
+  history:
+    - timestamp: "2024-01-15T10:30:00Z"
+      state: Alerting
+      value: 7.5
+    - timestamp: "2024-01-15T10:25:00Z"
+      state: OK
+      value: 3.2
+
+---
+# ==========================================
+# Example: Log-based Alert
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: database-errors
+  namespace: monitoring
+spec:
+  for: payment-service
+  alert:
+    name: "Database Connection Errors"
+    severity: warning
+    datasource:
+      type: clickhouse
+      storageProviderRef:
+        name: clickhouse-demo
+    query: |
+      SELECT count() as error_count
+      FROM otel.otel_logs
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND SeverityText IN ('ERROR', 'FATAL')
+        AND Body LIKE '%database%connection%'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 10
+    for: 5m
+    annotations:
+      summary: "{{ $value }} database errors in 5 minutes"
+    labels:
+      team: payments
+      signal_type: logs
+
+---
+# ==========================================
+# Example: Latency Alert (Percentile)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-latency
+  namespace: monitoring
+spec:
+  for: payment-service
+  alert:
+    name: "High P95 Latency"
+    severity: warning
+    datasource:
+      type: clickhouse
+      storageProviderRef:
+        name: clickhouse-demo
+    query: |
+      SELECT quantile(0.95)(Duration) / 1000000 as p95_ms
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND ParentSpanId = ''
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 1000  # 1 second
+    for: 10m
+    annotations:
+      summary: "P95 latency is {{ $value }}ms"
+    labels:
+      team: payments
+      signal_type: traces
+
+---
+# ==========================================
+# Example: Profile-based Alert
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-cpu
+  namespace: monitoring
+spec:
+  for: payment-service
+  alert:
+    name: "High CPU Usage"
+    severity: info
+    datasource:
+      type: pyroscope
+      storageProviderRef:
+        name: pyroscope-demo
+    query: 'process_cpu:cpu:nanoseconds:cpu:nanoseconds{service_name="payment-service"}'
+    condition:
+      type: threshold
+      operator: gt
+      value: 80  # 80% CPU
+    for: 15m
+    annotations:
+      summary: "CPU usage is {{ $value }}%"
+      flamegraph: "https://grafana/explore?datasource=Pyroscope&var-service=payment-service"
+    labels:
+      team: payments
+      signal_type: profiles
+
+---
+# ==========================================
+# Example: Composite Alert (Multiple Queries)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: service-degradation
+  namespace: monitoring
+spec:
+  for: payment-service
+  alert:
+    name: "Service Degradation"
+    severity: critical
+    queries:
+      - name: error_rate
+        datasource:
+          type: clickhouse
+          storageProviderRef:
+            name: clickhouse-demo
+        query: |
+          SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as value
+          FROM otel.otel_traces
+          WHERE ResourceAttributes['service.name'] = 'payment-service'
+            AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+      - name: latency_p95
+        datasource:
+          type: clickhouse
+          storageProviderRef:
+            name: clickhouse-demo
+        query: |
+          SELECT quantile(0.95)(Duration) / 1000000 as value
+          FROM otel.otel_traces
+          WHERE ResourceAttributes['service.name'] = 'payment-service'
+            AND ParentSpanId = ''
+            AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    condition:
+      type: expression
+      # Both conditions must be true
+      expression: "error_rate > 5 AND latency_p95 > 1000"
+
+    for: 5m
+    annotations:
+      summary: "Service degraded: {{ $values.error_rate }}% errors, {{ $values.latency_p95 }}ms latency"
+    labels:
+      team: payments
+      severity: critical
+      signal_type: composite
+
+---
+# ==========================================
+# Example: Using Alertmanager Provider
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: custom-provider-alert
+  namespace: monitoring
+spec:
+  # Specify custom alerting provider instead of default
+  alertingProviderRef:
+    name: alertmanager  # Uses Alertmanager instead of Grafana
+
+  alert:
+    name: "Custom Provider Alert"
+    severity: warning
+    datasource:
+      type: clickhouse
+      storageProviderRef:
+        name: clickhouse-demo
+    query: |
+      SELECT count() as error_count
+      FROM otel.otel_traces
+      WHERE StatusCode = 'STATUS_CODE_ERROR'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 100
+    for: 5m
+    annotations:
+      summary: "{{ $value }} errors detected"
+    labels:
+      team: platform
+      signal_type: traces

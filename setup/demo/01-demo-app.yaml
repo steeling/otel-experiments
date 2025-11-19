@@ -1,0 +1,383 @@
+# Demo Application - Emits metrics, traces, and profiles
+# This is a simple Go HTTP server that generates telemetry data
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-app
+  namespace: demo
+data:
+  go.mod: |
+    module demo-app
+
+    go 1.21
+
+    require (
+        github.com/prometheus/client_golang v1.17.0
+        go.opentelemetry.io/otel v1.19.0
+        go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.19.0
+        go.opentelemetry.io/otel/sdk v1.19.0
+    )
+
+  main.go: |
+    package main
+
+    import (
+        "context"
+        "fmt"
+        "log"
+        "math/rand"
+        "net/http"
+        _ "net/http/pprof"
+        "os"
+        "runtime"
+        "time"
+
+        "github.com/prometheus/client_golang/prometheus"
+        "github.com/prometheus/client_golang/prometheus/promhttp"
+        "go.opentelemetry.io/otel"
+        "go.opentelemetry.io/otel/attribute"
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+        "go.opentelemetry.io/otel/sdk/resource"
+        sdktrace "go.opentelemetry.io/otel/sdk/trace"
+        semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
+    )
+
+    var (
+        httpRequestsTotal = prometheus.NewCounterVec(
+            prometheus.CounterOpts{
+                Name: "http_requests_total",
+                Help: "Total number of HTTP requests",
+            },
+            []string{"method", "endpoint", "status"},
+        )
+        httpRequestDuration = prometheus.NewHistogramVec(
+            prometheus.HistogramOpts{
+                Name:    "http_request_duration_seconds",
+                Help:    "HTTP request duration in seconds",
+                Buckets: prometheus.DefBuckets,
+            },
+            []string{"method", "endpoint"},
+        )
+        activeConnections = prometheus.NewGauge(
+            prometheus.GaugeOpts{
+                Name: "http_active_connections",
+                Help: "Number of active HTTP connections",
+            },
+        )
+    )
+
+    func init() {
+        prometheus.MustRegister(httpRequestsTotal)
+        prometheus.MustRegister(httpRequestDuration)
+        prometheus.MustRegister(activeConnections)
+    }
+
+    func initTracer() (*sdktrace.TracerProvider, error) {
+        ctx := context.Background()
+
+        // Create OTLP exporter
+        exporter, err := otlptracegrpc.New(ctx,
+            otlptracegrpc.WithEndpoint(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
+            otlptracegrpc.WithInsecure(),
+        )
+        if err != nil {
+            return nil, err
+        }
+
+        // Create tracer provider
+        tp := sdktrace.NewTracerProvider(
+            sdktrace.WithBatcher(exporter),
+            sdktrace.WithResource(resource.NewWithAttributes(
+                semconv.SchemaURL,
+                semconv.ServiceNameKey.String("demo-app"),
+                attribute.String("environment", "demo"),
+            )),
+        )
+
+        otel.SetTracerProvider(tp)
+        return tp, nil
+    }
+
+    func main() {
+        // Initialize tracing
+        tp, err := initTracer()
+        if err != nil {
+            log.Printf("Failed to initialize tracer: %v", err)
+        } else {
+            defer func() { _ = tp.Shutdown(context.Background()) }()
+        }
+
+        tracer := otel.Tracer("demo-app")
+
+        // Metrics endpoint
+        http.Handle("/metrics", promhttp.Handler())
+
+        // pprof endpoints are automatically registered via blank import
+
+        // Application endpoints
+        http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+            ctx, span := tracer.Start(r.Context(), "handle_root")
+            defer span.End()
+
+            activeConnections.Inc()
+            defer activeConnections.Dec()
+
+            start := time.Now()
+            defer func() {
+                duration := time.Since(start).Seconds()
+                httpRequestDuration.WithLabelValues(r.Method, "/").Observe(duration)
+                httpRequestsTotal.WithLabelValues(r.Method, "/", "200").Inc()
+            }()
+
+            // Simulate work
+            _, workSpan := tracer.Start(ctx, "do_work")
+            time.Sleep(time.Duration(rand.Intn(100)) * time.Millisecond)
+            workSpan.End()
+
+            fmt.Fprintf(w, "Hello from demo-app!\n")
+            fmt.Fprintf(w, "Hostname: %s\n", os.Getenv("HOSTNAME"))
+        })
+
+        http.HandleFunc("/api/slow", func(w http.ResponseWriter, r *http.Request) {
+            slowCtx, span := tracer.Start(r.Context(), "handle_slow")
+            defer span.End()
+
+            activeConnections.Inc()
+            defer activeConnections.Dec()
+
+            start := time.Now()
+            defer func() {
+                duration := time.Since(start).Seconds()
+                httpRequestDuration.WithLabelValues(r.Method, "/api/slow").Observe(duration)
+                httpRequestsTotal.WithLabelValues(r.Method, "/api/slow", "200").Inc()
+            }()
+
+            // Simulate slow operation
+            _, workSpan := tracer.Start(slowCtx, "slow_operation")
+            time.Sleep(time.Duration(1+rand.Intn(2)) * time.Second)
+            workSpan.End()
+
+            fmt.Fprintf(w, "Slow operation completed\n")
+        })
+
+        http.HandleFunc("/api/error", func(w http.ResponseWriter, r *http.Request) {
+            _, span := tracer.Start(r.Context(), "handle_error")
+            defer span.End()
+
+            activeConnections.Inc()
+            defer activeConnections.Dec()
+
+            start := time.Now()
+            defer func() {
+                duration := time.Since(start).Seconds()
+                httpRequestDuration.WithLabelValues(r.Method, "/api/error").Observe(duration)
+                httpRequestsTotal.WithLabelValues(r.Method, "/api/error", "500").Inc()
+            }()
+
+            // Simulate error
+            span.SetStatus(1, "Internal server error")
+            http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+        })
+
+        // Background work to generate CPU load
+        go func() {
+            for {
+                // Allocate some memory
+                data := make([]byte, 1024*1024)
+                _ = data
+
+                // Do some CPU work
+                for i := 0; i < 1000000; i++ {
+                    _ = i * i
+                }
+
+                time.Sleep(5 * time.Second)
+                runtime.GC()
+            }
+        }()
+
+        // Start server
+        port := "8080"
+        log.Printf("Starting demo-app on port %s", port)
+        log.Fatal(http.ListenAndServe(":"+port, nil))
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-app
+  namespace: demo
+  labels:
+    app: demo-app
+    version: v1
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: demo-app
+  template:
+    metadata:
+      labels:
+        app: demo-app
+        version: v1
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+        pyroscope.io/scrape: "true"
+        pyroscope.io/port: "8080"
+        pyroscope.io/application-name: "demo-app"
+        pyroscope.io/profile-cpu-enabled: "true"
+        pyroscope.io/profile-mem-enabled: "true"
+        profile.pprof.io/enabled: "true"
+        profile.pprof.io/port: "8080"
+        profile.beyla.io/enabled: "true"
+    spec:
+      containers:
+        - name: demo-app
+          image: golang:1.21
+          command: ["/bin/sh"]
+          args:
+            - -c
+            - |
+              # Copy source files to writable directory
+              echo "Checking what's in /app-src..."
+              ls -la /app-src/
+              echo "Copying application source to /tmp/app..."
+              mkdir -p /tmp/app
+              cp /app-src/go.mod /tmp/app/
+              cp /app-src/main.go /tmp/app/
+              cd /tmp/app
+              ls -la
+
+              echo "Starting demo application (Go will auto-download dependencies)..."
+              echo "Running go mod tidy to generate go.sum..."
+              go mod tidy
+
+              echo "Dependencies ready, starting application..."
+              go run main.go
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "alloy-statefulset.monitoring.svc.cluster.local:4317"
+            - name: GOMAXPROCS
+              value: "2"
+            - name: GOSUMDB
+              value: "off"
+            - name: GOCACHE
+              value: "/tmp/go-cache"
+            - name: GOMODCACHE
+              value: "/tmp/go-mod-cache"
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: pprof
+              containerPort: 8080
+          volumeMounts:
+            - name: app-source
+              mountPath: /app-src
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: app-source
+          configMap:
+            name: demo-app
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-app
+  namespace: demo
+  labels:
+    app: demo-app
+    prometheus: enabled  # For ServiceMonitor discovery
+spec:
+  selector:
+    app: demo-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: metrics
+      port: 9090
+      targetPort: 8080
+    - name: pprof
+      port: 6060
+      targetPort: 8080
+
+---
+# ServiceMonitor for Prometheus Operator compatibility
+# NOTE: ServiceMonitor requires Prometheus Operator CRDs to be installed.
+# This is optional - metrics are scraped via prometheus.io/scrape annotation. To enable ServiceMonitor support,
+# install Prometheus Operator first, then uncomment the resource below.
+#
+# apiVersion: monitoring.coreos.com/v1
+# kind: ServiceMonitor
+# metadata:
+#   name: demo-app
+#   namespace: demo
+#   labels:
+#     prometheus: enabled
+# spec:
+#   selector:
+#     matchLabels:
+#       app: demo-app
+#   endpoints:
+#     - port: metrics
+#       interval: 30s
+#       path: /metrics
+
+---
+# Load generator
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load-generator
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: load-generator
+  template:
+    metadata:
+      labels:
+        app: load-generator
+    spec:
+      containers:
+        - name: load-generator
+          image: curlimages/curl:latest
+          command: ["/bin/sh"]
+          args:
+            - -c
+            - |
+              while true; do
+                # Normal requests
+                curl -s http://demo-app.demo.svc.cluster.local/ > /dev/null
+                sleep 1
+
+                # Slow requests
+                curl -s http://demo-app.demo.svc.cluster.local/api/slow > /dev/null
+                sleep 5
+
+                # Error requests
+                curl -s http://demo-app.demo.svc.cluster.local/api/error > /dev/null
+                sleep 2
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi

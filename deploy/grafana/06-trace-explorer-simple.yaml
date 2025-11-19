@@ -1,0 +1,207 @@
+# Trace Explorer Dashboard - Simplified Working Version
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-trace-explorer
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "true"
+data:
+  trace-explorer.json: |
+    {
+      "title": "Trace Explorer",
+      "uid": "azure-otel-trace-explorer",
+      "tags": ["azure-otel", "traces"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "refresh": "30s",
+      "time": {
+        "from": "now-1h",
+        "to": "now"
+      },
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "label": "Service",
+            "type": "custom",
+            "query": "demo-app,trace-generator",
+            "current": {
+              "text": "All",
+              "value": "$__all"
+            },
+            "options": [
+              {"text": "All", "value": "$__all"},
+              {"text": "demo-app", "value": "demo-app"},
+              {"text": "trace-generator", "value": "trace-generator"}
+            ],
+            "multi": true,
+            "includeAll": true
+          },
+          {
+            "name": "trace_id",
+            "type": "textbox",
+            "label": "Trace ID",
+            "description": "Enter trace ID"
+          }
+        ]
+      },
+      "panels": [
+        {
+          "title": "Recent Root Spans (Click TraceId to explore)",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 10},
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT\n  Timestamp,\n  TraceId,\n  ServiceName,\n  SpanName,\n  Duration/1000000 as DurationMs,\n  StatusCode\nFROM otel.otel_traces\nWHERE ParentSpanId = ''\n  AND Timestamp >= now() - INTERVAL 1 HOUR\nORDER BY Timestamp ASC\nLIMIT 100",
+            "refId": "A"
+          }],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {},
+                "indexByName": {
+                  "Timestamp": 0,
+                  "TraceId": 1,
+                  "ServiceName": 2,
+                  "SpanName": 3,
+                  "DurationMs": 4,
+                  "StatusCode": 5
+                },
+                "renameByName": {
+                  "DurationMs": "Duration (ms)"
+                }
+              }
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "sortBy": [{"displayName": "Timestamp", "desc": true}],
+            "footer": {
+              "show": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "left",
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "TraceId"},
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 300
+                  },
+                  {
+                    "id": "links",
+                    "value": [{
+                      "title": "View Spans",
+                      "url": "/d/azure-otel-trace-explorer?var-trace_id=${__value.text}"
+                    }]
+                  }
+                ]
+              },
+              {
+                "matcher": {"id": "byName", "options": "Duration (ms)"},
+                "properties": [
+                  {"id": "unit", "value": "ms"},
+                  {"id": "custom.displayMode", "value": "color-background"}
+                ]
+              },
+              {
+                "matcher": {"id": "byName", "options": "StatusCode"},
+                "properties": [{
+                  "id": "custom.displayMode",
+                  "value": "color-background"
+                }]
+              }
+            ]
+          }
+        },
+        {
+          "title": "Spans for Trace: ${trace_id}",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 10, "w": 24, "h": 12},
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT\n  Timestamp,\n  SpanId,\n  ParentSpanId,\n  ServiceName,\n  SpanName,\n  SpanKind,\n  Duration/1000000 as DurationMs,\n  StatusCode\nFROM otel.otel_traces\nWHERE TraceId = '${trace_id}'\nORDER BY Timestamp ASC",
+            "refId": "A"
+          }],
+          "options": {
+            "showHeader": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "left"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "DurationMs"},
+                "properties": [
+                  {"id": "unit", "value": "ms"},
+                  {"id": "custom.displayMode", "value": "lcd-gauge"},
+                  {"id": "max", "value": 1000}
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "title": "Request Rate Over Time",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 22, "w": 12, "h": 8},
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT\n  toStartOfInterval(Timestamp, INTERVAL 1 MINUTE) as time,\n  ServiceName,\n  count() as requests\nFROM otel.otel_traces\nWHERE ParentSpanId = ''\n  AND Timestamp >= now() - INTERVAL 1 HOUR\nGROUP BY time, ServiceName\nORDER BY time ASC",
+            "refId": "A"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "spanNulls": true,
+                "showPoints": "never"
+              },
+              "unit": "short",
+              "color": {"mode": "palette-classic"}
+            }
+          },
+          "options": {
+            "tooltip": {"mode": "multi"},
+            "legend": {"displayMode": "list", "placement": "bottom"}
+          }
+        },
+        {
+          "title": "P95 Latency",
+          "type": "timeseries",
+          "gridPos": {"x": 12, "y": 22, "w": 12, "h": 8},
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT\n  toStartOfInterval(Timestamp, INTERVAL 1 MINUTE) as time,\n  ServiceName,\n  quantile(0.95)(Duration)/1000000 as p95_ms\nFROM otel.otel_traces\nWHERE ParentSpanId = ''\n  AND Timestamp >= now() - INTERVAL 1 HOUR\nGROUP BY time, ServiceName\nORDER BY time ASC",
+            "refId": "A"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth"
+              },
+              "unit": "ms"
+            }
+          }
+        }
+      ]
+    }

@@ -1,0 +1,578 @@
+---
+# Alloy DaemonSet for node-local collection
+# Collects metrics via kubelet API, container logs, and exports to OTel Gateway
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-daemonset-config
+  namespace: monitoring
+data:
+  config.alloy: |
+    // ====================
+    // Discovery Components
+    // ====================
+
+    // Discover pods on this node via kubelet API (zero API server load)
+    discovery.kubelet "pods" {
+      url = "https://localhost:10250"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        insecure_skip_verify = true
+      }
+    }
+
+    // Discover Kubernetes services for service discovery
+    discovery.kubernetes "services" {
+      role = "service"
+    }
+
+    // ====================
+    // Metrics Collection
+    // ====================
+
+    // Scrape cAdvisor metrics from kubelet
+    prometheus.scrape "cadvisor" {
+      targets = discovery.kubelet.pods.targets
+      forward_to = [prometheus.relabel.cadvisor.receiver]
+      scrape_interval = "30s"
+      metrics_path = "/metrics/cadvisor"
+      scheme = "https"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        insecure_skip_verify = true
+      }
+    }
+
+    // Relabel cAdvisor metrics
+    prometheus.relabel "cadvisor" {
+      forward_to = [otelcol.receiver.prometheus.default.receiver]
+
+      rule {
+        source_labels = ["__name__"]
+        regex = "container_(cpu|memory|network|fs).*"
+        action = "keep"
+      }
+
+      rule {
+        source_labels = ["pod"]
+        target_label = "pod_name"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["namespace"]
+        target_label = "namespace_name"
+        action = "replace"
+      }
+    }
+
+    // Scrape kubelet metrics
+    prometheus.scrape "kubelet" {
+      targets = discovery.kubelet.pods.targets
+      forward_to = [prometheus.relabel.kubelet.receiver]
+      scrape_interval = "30s"
+      metrics_path = "/metrics"
+      scheme = "https"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        insecure_skip_verify = true
+      }
+    }
+
+    // Relabel kubelet metrics
+    prometheus.relabel "kubelet" {
+      forward_to = [otelcol.receiver.prometheus.default.receiver]
+
+      rule {
+        source_labels = ["__name__"]
+        regex = "kubelet_.*"
+        action = "keep"
+      }
+    }
+
+    // Scrape pods with prometheus.io/scrape annotation
+    discovery.relabel "pods_with_annotation" {
+      targets = discovery.kubelet.pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+        regex = "true"
+        action = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_path"]
+        target_label = "__metrics_path__"
+        action = "replace"
+        replacement = "/metrics"
+      }
+
+      rule {
+        source_labels = ["__address__", "__meta_kubernetes_pod_annotation_prometheus_io_port"]
+        regex = "([^:]+)(?::\\d+)?;(\\d+)"
+        replacement = "$1:$2"
+        target_label = "__address__"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label = "namespace"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "pod"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label = "container"
+        action = "replace"
+      }
+    }
+
+    prometheus.scrape "annotated_pods" {
+      targets = discovery.relabel.pods_with_annotation.output
+      forward_to = [otelcol.receiver.prometheus.default.receiver]
+      scrape_interval = "30s"
+    }
+
+    // ====================
+    // Logs Collection
+    // ====================
+
+    // Collect container logs from local node
+    loki.source.kubernetes "pods" {
+      targets    = discovery.kubelet.pods.targets
+      forward_to = [loki.process.pods.receiver]
+    }
+
+    // Process and enrich logs
+    loki.process "pods" {
+      forward_to = [otelcol.receiver.loki.default.receiver]
+
+      stage.json {
+        expressions = {
+          stream = "stream",
+          time = "time",
+          log = "log",
+        }
+      }
+
+      stage.labels {
+        values = {
+          stream = "",
+        }
+      }
+
+      stage.output {
+        source = "log"
+      }
+    }
+
+    // ====================
+    // eBPF Profiling
+    // ====================
+
+    // Relabel targets for eBPF profiling to add service_name
+    discovery.relabel "ebpf_targets" {
+      targets = discovery.kubelet.pods.targets
+
+      // Extract service_name from app label
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app"]
+        target_label = "service_name"
+        action = "replace"
+      }
+
+      // Add namespace
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label = "namespace"
+        action = "replace"
+      }
+
+      // Add pod name
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "pod"
+        action = "replace"
+      }
+
+      // Add container name
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label = "container"
+        action = "replace"
+      }
+    }
+
+    // Discover all containers on this node for eBPF profiling
+    pyroscope.ebpf "node_profiling" {
+      targets = discovery.relabel.ebpf_targets.output
+      forward_to = [pyroscope.write.default.receiver]
+
+      // Sample rate (stack traces per second)
+      sample_rate = 19
+
+      // Collection interval
+      collect_interval = "15s"
+
+      // Demangle C++ symbols
+      demangle = "simplified"
+    }
+
+    // ====================
+    // pprof Scraping (Go apps)
+    // ====================
+
+    // Discover pods with pprof enabled
+    discovery.relabel "pprof_pods" {
+      targets = discovery.kubelet.pods.targets
+
+      // Only scrape pods with pprof annotation
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_pprof_io_scrape"]
+        regex = "true"
+        action = "keep"
+      }
+
+      // Get pprof port from annotation or use default
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_pprof_io_port"]
+        target_label = "__pprof_port__"
+        regex = "(.+)"
+        replacement = "$1"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__pprof_port__"]
+        target_label = "__pprof_port__"
+        regex = "^$"
+        replacement = "6060"
+        action = "replace"
+      }
+
+      // Build scrape address
+      rule {
+        source_labels = ["__address__", "__pprof_port__"]
+        regex = "([^:]+)(?::\\d+)?;(.+)"
+        replacement = "$1:$2"
+        target_label = "__address__"
+        action = "replace"
+      }
+
+      // Service name from annotation or label
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_pprof_io_app_name"]
+        regex = "(.+)"
+        target_label = "service_name"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app"]
+        target_label = "service_name"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label = "namespace"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "pod"
+        action = "replace"
+      }
+    }
+
+    // Scrape pprof endpoints
+    pyroscope.scrape "pprof" {
+      targets = discovery.relabel.pprof_pods.output
+      forward_to = [pyroscope.write.default.receiver]
+
+      // Scrape interval
+      scrape_interval = "15s"
+      scrape_timeout = "10s"
+
+      // Profile types to scrape
+      profiling_config {
+        profile.process_cpu {
+          enabled = true
+          path = "/debug/pprof/profile"
+          delta = true
+        }
+
+        profile.memory {
+          enabled = true
+          path = "/debug/pprof/heap"
+        }
+
+        profile.goroutine {
+          enabled = true
+          path = "/debug/pprof/goroutine"
+        }
+
+        profile.block {
+          enabled = true
+          path = "/debug/pprof/block"
+        }
+
+        profile.mutex {
+          enabled = true
+          path = "/debug/pprof/mutex"
+        }
+      }
+    }
+
+    // ====================
+    // Beyla (Auto-instrumentation)
+    // ====================
+
+    // Auto-instrument HTTP/gRPC services with eBPF
+    beyla.ebpf "auto_instrument" {
+      // Only instrument pods with annotation
+      discovery {
+        services {
+          name = ".*"
+          namespace = ".*"
+          open_ports = "80,443,8080,8443,3000,4000,5000,6000,9090"
+        }
+      }
+
+      // Route configuration
+      routes {
+        patterns = ["/api/**", "/v1/**", "/health", "/metrics"]
+      }
+
+      // Output format
+      output {
+        traces = [otelcol.processor.batch.default.input]
+        metrics = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // Export profiles to Pyroscope
+    pyroscope.write "default" {
+      endpoint {
+        url = "http://pyroscope.monitoring.svc.cluster.local:4040"
+      }
+
+      external_labels = {
+        "node" = env("NODE_NAME"),
+        "cluster" = "default",
+      }
+    }
+
+    // ====================
+    // OpenTelemetry Pipeline
+    // ====================
+
+    // Prometheus receiver - converts Prometheus metrics to OTLP
+    otelcol.receiver.prometheus "default" {
+      output {
+        metrics = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // Loki receiver - converts Loki logs to OTLP
+    otelcol.receiver.loki "default" {
+      output {
+        logs = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // Batch processor
+    otelcol.processor.batch "default" {
+      output {
+        metrics = [otelcol.processor.resourcedetection.default.input]
+        logs    = [otelcol.processor.resourcedetection.default.input]
+        traces  = [otelcol.processor.resourcedetection.default.input]
+      }
+    }
+
+    // Add Kubernetes resource attributes
+    otelcol.processor.resourcedetection "default" {
+      detectors = ["env", "system"]
+
+      output {
+        metrics = [otelcol.processor.k8sattributes.default.input]
+        logs    = [otelcol.processor.k8sattributes.default.input]
+        traces  = [otelcol.processor.k8sattributes.default.input]
+      }
+    }
+
+    // Enrich with Kubernetes metadata
+    otelcol.processor.k8sattributes "default" {
+      extract {
+        metadata = ["k8s.namespace.name", "k8s.pod.name", "k8s.pod.uid", "k8s.deployment.name", "k8s.node.name"]
+      }
+
+      pod_association {
+        source {
+          from = "resource_attribute"
+          name = "k8s.pod.ip"
+        }
+      }
+
+      output {
+        metrics = [otelcol.exporter.otlphttp.default.input]
+        logs    = [otelcol.exporter.otlphttp.default.input]
+        traces  = [otelcol.exporter.otlphttp.default.input]
+      }
+    }
+
+    // Export to OTel Gateway
+    otelcol.exporter.otlphttp "default" {
+      client {
+        endpoint = "http://otel-gateway.monitoring.svc.cluster.local:4318"
+        tls {
+          insecure = true
+        }
+      }
+    }
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloy-daemonset
+  namespace: monitoring
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: alloy-daemonset
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - nodes/proxy
+      - nodes/metrics
+      - services
+      - endpoints
+      - pods
+      - pods/log
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources:
+      - configmaps
+    verbs: ["get"]
+  - nonResourceURLs:
+      - /metrics
+      - /metrics/cadvisor
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: alloy-daemonset
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: alloy-daemonset
+subjects:
+  - kind: ServiceAccount
+    name: alloy-daemonset
+    namespace: monitoring
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: alloy-daemonset
+  namespace: monitoring
+  labels:
+    app: alloy-daemonset
+spec:
+  selector:
+    matchLabels:
+      app: alloy-daemonset
+  template:
+    metadata:
+      labels:
+        app: alloy-daemonset
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "12345"
+    spec:
+      serviceAccountName: alloy-daemonset
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+        - name: alloy
+          image: grafana/alloy:v1.0.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - /etc/alloy/config.alloy
+            - --storage.path=/tmp/alloy
+            - --server.http.listen-addr=0.0.0.0:12345
+            - --stability.level=public-preview
+          ports:
+            - name: http-metrics
+              containerPort: 12345
+              protocol: TCP
+          env:
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+            - name: varlog
+              mountPath: /var/log
+              readOnly: true
+            - name: varlibdockercontainers
+              mountPath: /var/lib/docker/containers
+              readOnly: true
+            - name: symbcache
+              mountPath: /tmp/symb-cache
+            - name: sys
+              mountPath: /sys
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: alloy-daemonset-config
+        - name: varlog
+          hostPath:
+            path: /var/log
+        - name: varlibdockercontainers
+          hostPath:
+            path: /var/lib/docker/containers
+        - name: symbcache
+          emptyDir: {}
+        - name: sys
+          hostPath:
+            path: /sys
+            type: Directory

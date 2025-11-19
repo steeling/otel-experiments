@@ -1,0 +1,478 @@
+# Collector CRD - Defines how to deploy Alloy collectors
+# This is the core deployment resource that manages DaemonSets and StatefulSets
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: Collector
+metadata:
+  name: production
+  namespace: monitoring
+spec:
+  # ==========================================
+  # Deployment Configuration
+  # ==========================================
+  # mode: daemonset | statefulset | both | deployment
+  mode: both
+
+  # Image configuration
+  image:
+    repository: grafana/alloy
+    tag: latest
+    pullPolicy: IfNotPresent
+
+  # ==========================================
+  # DaemonSet Configuration
+  # ==========================================
+  daemonset:
+    enabled: true
+
+    # Kubernetes configuration
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+    # Node selection
+    nodeSelector:
+      kubernetes.io/os: linux
+
+    tolerations:
+      - key: node-role.kubernetes.io/master
+        effect: NoSchedule
+
+    # Volume mounts for log collection
+    volumeMounts:
+      - name: varlog
+        mountPath: /var/log
+        readOnly: true
+      - name: varlibdockercontainers
+        mountPath: /var/lib/docker/containers
+        readOnly: true
+
+    # Host network/PID for eBPF profiling (Beyla)
+    hostNetwork: false
+    hostPID: false
+
+    # Service account
+    serviceAccountName: ""
+
+    # Security context
+    securityContext:
+      runAsUser: 0
+      runAsGroup: 0
+      privileged: false
+
+    # Pod annotations
+    podAnnotations: {}
+
+    # Pod labels
+    podLabels: {}
+
+  # ==========================================
+  # StatefulSet Configuration
+  # ==========================================
+  statefulset:
+    enabled: true
+    replicas: 2
+
+    # Kubernetes configuration
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+    # Node selection
+    nodeSelector: {}
+
+    tolerations: []
+
+    # Service for receiving push-based data
+    service:
+      type: ClusterIP
+      annotations:
+        prometheus.io/scrape: "true"
+      # Ports are auto-configured based on enabled receivers
+
+    # Service account
+    serviceAccountName: ""
+
+    # Security context
+    securityContext: {}
+
+    # Pod annotations
+    podAnnotations: {}
+
+    # Pod labels
+    podLabels: {}
+
+    # Persistent storage (optional)
+    volumeClaimTemplates: []
+
+  # ==========================================
+  # Deployment Configuration (for testing)
+  # ==========================================
+  deployment:
+    enabled: false
+    replicas: 1
+
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+    nodeSelector: {}
+    tolerations: []
+    securityContext: {}
+    podAnnotations: {}
+    podLabels: {}
+
+  # ==========================================
+  # Receivers (Push-based data ingestion)
+  # ==========================================
+  receivers:
+    # OTLP receiver (metrics, logs, traces)
+    otlp:
+      grpc:
+        enabled: true
+        endpoint: "0.0.0.0:4317"
+        tls:
+          enabled: false
+          cert:
+            secretKeyRef:
+              name: otlp-tls
+              key: tls.crt
+          key:
+            secretKeyRef:
+              name: otlp-tls
+              key: tls.key
+      http:
+        enabled: true
+        endpoint: "0.0.0.0:4318"
+        cors:
+          allowedOrigins:
+            - "*"
+
+    # Jaeger receiver (traces)
+    jaeger:
+      grpc:
+        enabled: false
+        endpoint: "0.0.0.0:14250"
+      thriftHttp:
+        enabled: false
+        endpoint: "0.0.0.0:14268"
+      thriftCompact:
+        enabled: false
+        endpoint: "0.0.0.0:6831"
+
+    # Zipkin receiver (traces)
+    zipkin:
+      enabled: false
+      endpoint: "0.0.0.0:9411"
+
+    # pprof HTTP receiver (profiles)
+    pprof:
+      enabled: true
+      endpoint: "0.0.0.0:9999"
+
+    # Pyroscope receiver (profiles)
+    pyroscope:
+      enabled: false
+      endpoint: "0.0.0.0:4040"
+
+  # ==========================================
+  # Processors (Data transformation and enrichment)
+  # ==========================================
+  processors:
+    # Global processors (apply to all signals unless overridden)
+    global:
+      - name: batch
+        type: batch
+        config:
+          timeout: 10s
+          send_batch_size: 1024
+          send_batch_max_size: 2048
+
+      - name: k8sattributes
+        type: k8sattributes
+        config:
+          auth_type: serviceAccount
+          passthrough: false
+          extract:
+            metadata:
+              - k8s.pod.name
+              - k8s.pod.uid
+              - k8s.deployment.name
+              - k8s.namespace.name
+              - k8s.node.name
+            labels:
+              - tag_name: app
+                key: app
+                from: pod
+              - tag_name: version
+                key: version
+                from: pod
+
+      - name: resource
+        type: resource
+        config:
+          attributes:
+            - key: cluster
+              value: prod-us-east
+              action: insert
+            - key: environment
+              value: production
+              action: insert
+
+    # Per-signal processors
+    metrics:
+      - name: filter
+        type: filter
+        config:
+          metrics:
+            include:
+              match_type: regexp
+              metric_names:
+                - ^http_.*
+                - ^grpc_.*
+                - ^process_.*
+
+    logs:
+      - name: filter
+        type: filter
+        config:
+          logs:
+            exclude:
+              match_type: regexp
+              bodies:
+                - ".*health check.*"
+                - ".*DEBUG.*"
+
+    traces:
+      - name: tailsampling
+        type: tail_sampling
+        config:
+          decision_wait: 10s
+          num_traces: 100
+          expected_new_traces_per_sec: 10
+          policies:
+            - name: errors
+              type: status_code
+              status_code:
+                status_codes: [ERROR]
+            - name: slow
+              type: latency
+              latency:
+                threshold_ms: 1000
+            - name: probabilistic
+              type: probabilistic
+              probabilistic:
+                sampling_percentage: 10
+
+    profiles:
+      - name: filter
+        type: filter
+        config:
+          # Profile-specific filtering if needed
+
+  # ==========================================
+  # Exporters (Where to send data)
+  # ==========================================
+  exporters:
+    - name: primary
+      type: otlphttp
+      endpoint: https://otel.example.com:4318
+
+      # Which signals to export
+      signals:
+        - metrics
+        - logs
+        - traces
+        - profiles
+
+      # Authentication headers
+      headers:
+        - name: Authorization
+          valueFrom:
+            secretKeyRef:
+              name: otel-auth
+              key: token
+
+      # TLS configuration
+      tls:
+        insecure: false
+        caFile:
+          secretKeyRef:
+            name: otel-ca
+            key: ca.crt
+        certFile:
+          secretKeyRef:
+            name: otel-client-cert
+            key: tls.crt
+        keyFile:
+          secretKeyRef:
+            name: otel-client-cert
+            key: tls.key
+
+      # Retry configuration
+      retry:
+        enabled: true
+        initialInterval: 5s
+        maxInterval: 30s
+        maxElapsedTime: 300s
+
+      # Timeout
+      timeout: 30s
+
+      # Compression
+      compression: gzip  # none | gzip | snappy | zstd
+
+    - name: backup
+      type: otlpgrpc
+      endpoint: backup.example.com:4317
+      signals:
+        - metrics
+      retry:
+        enabled: true
+      timeout: 15s
+
+    - name: azure-monitor
+      type: azuremonitor
+      connectionString:
+        secretKeyRef:
+          name: azure-monitor
+          key: connection-string
+      signals:
+        - metrics
+        - logs
+        - traces
+
+    - name: prometheus-remote-write
+      type: prometheusremotewrite
+      endpoint: https://prometheus.example.com/api/v1/write
+      signals:
+        - metrics
+      headers:
+        - name: X-Scope-OrgID
+          value: tenant1
+      basicAuth:
+        username:
+          secretKeyRef:
+            name: prometheus-auth
+            key: username
+        password:
+          secretKeyRef:
+            name: prometheus-auth
+            key: password
+
+    - name: loki
+      type: loki
+      endpoint: https://loki.example.com/loki/api/v1/push
+      signals:
+        - logs
+      tenantId: tenant1
+      headers:
+        - name: X-Scope-OrgID
+          value: tenant1
+
+    - name: tempo
+      type: otlpgrpc
+      endpoint: tempo.monitoring.svc:4317
+      signals:
+        - traces
+      tls:
+        insecure: true
+
+    - name: pyroscope
+      type: pyroscope
+      endpoint: https://pyroscope.example.com
+      signals:
+        - profiles
+      tenantId: tenant1
+      basicAuth:
+        username:
+          secretKeyRef:
+            name: pyroscope-auth
+            key: username
+        password:
+          secretKeyRef:
+            name: pyroscope-auth
+            key: password
+
+  # ==========================================
+  # Pipeline Routing (optional - defaults to all exporters for all signals)
+  # ==========================================
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch, k8sattributes, resource, filter]
+      exporters: [primary, backup, prometheus-remote-write]
+
+    logs:
+      receivers: [otlp]
+      processors: [batch, filter, k8sattributes, resource]
+      exporters: [primary, loki]
+
+    traces:
+      receivers: [otlp, jaeger, zipkin]
+      processors: [batch, tailsampling, k8sattributes, resource]
+      exporters: [primary, tempo, azure-monitor]
+
+    profiles:
+      receivers: [pprof, pyroscope]
+      processors: [batch, k8sattributes, resource]
+      exporters: [primary, pyroscope]
+
+  # ==========================================
+  # Advanced: Raw Alloy Config (Escape Hatch)
+  # ==========================================
+  # Completely override generated config with raw Alloy configuration
+  # rawAlloyConfig: |
+  #   // Custom Alloy configuration
+  #   prometheus.scrape "custom" {
+  #     targets = [{"__address__" = "localhost:9090"}]
+  #     forward_to = [otelcol.receiver.prometheus.default.receiver]
+  #   }
+
+status:
+  # Overall status
+  phase: ""  # Pending | Running | Ready | Failed
+
+  # Conditions
+  conditions:
+    - type: AlloyDaemonSetReady
+      status: "False"
+      lastTransitionTime: ""
+      reason: ""
+      message: ""
+
+    - type: AlloyStatefulSetReady
+      status: "False"
+      lastTransitionTime: ""
+      reason: ""
+      message: ""
+
+    - type: ConfigurationValid
+      status: "False"
+      lastTransitionTime: ""
+      reason: ""
+      message: ""
+
+  # Statistics
+  stats:
+    daemonset:
+      pods: 0
+      ready: 0
+    statefulset:
+      pods: 0
+      ready: 0
+
+  # Managed resources
+  managedResources: []

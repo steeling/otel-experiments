@@ -1,0 +1,133 @@
+# Trace Explorer Dashboard
+# Deep-dive into individual traces and spans
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-trace-explorer
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "true"
+data:
+  trace-explorer.json: |
+    {
+      "title": "Trace Explorer",
+      "uid": "azure-otel-trace-explorer",
+      "tags": ["azure-otel", "traces", "spans"],
+      "timezone": "browser",
+      "schemaVersion": 16,
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "type": "query",
+            "datasource": "ClickHouse",
+            "query": "SELECT DISTINCT ServiceName FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 24 HOUR",
+            "refresh": 2,
+            "multi": true,
+            "includeAll": true
+          },
+          {
+            "name": "trace_id",
+            "type": "textbox",
+            "label": "Trace ID",
+            "description": "Enter trace ID to explore"
+          }
+        ]
+      },
+      "panels": [
+        {
+          "title": "Recent Traces",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "rawSql": "SELECT TraceId, ServiceName, SpanName, Duration/1000000 as DurationMs, StatusCode, Timestamp FROM otel.otel_traces WHERE ServiceName IN ($service) AND ParentSpanId = '' AND Timestamp >= now() - INTERVAL 1 HOUR ORDER BY Timestamp DESC LIMIT 100"
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "TraceId": "Trace ID",
+                "DurationMs": "Duration (ms)"
+              }
+            }
+          }],
+          "fieldConfig": {
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "Trace ID"},
+                "properties": [{
+                  "id": "links",
+                  "value": [{
+                    "title": "View Trace",
+                    "url": "/d/azure-otel-trace-explorer?var-trace_id=${__value.text}"
+                  }]
+                }]
+              }
+            ]
+          }
+        },
+        {
+          "title": "Trace Waterfall (Span Timeline)",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 8, "w": 24, "h": 12},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "rawSql": "SELECT SpanId, ParentSpanId, SpanName, SpanKind, Duration/1000000 as DurationMs, Timestamp, StatusCode, ResourceAttributes, SpanAttributes FROM otel.otel_traces WHERE TraceId = '$trace_id' ORDER BY Timestamp"
+          }],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "renameByName": {
+                  "SpanName": "Span",
+                  "DurationMs": "Duration (ms)",
+                  "SpanKind": "Kind"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "title": "Span Duration Breakdown",
+          "type": "bargauge",
+          "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "rawSql": "SELECT SpanName, sum(Duration)/1000000 as TotalMs FROM otel.otel_traces WHERE TraceId = '$trace_id' GROUP BY SpanName ORDER BY TotalMs DESC LIMIT 20"
+          }],
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "gradient"
+          }
+        },
+        {
+          "title": "Trace Service Map",
+          "type": "nodeGraph",
+          "gridPos": {"x": 12, "y": 20, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "rawSql": "SELECT DISTINCT ServiceName as source, coalesce((SELECT ServiceName FROM otel.otel_traces t2 WHERE t2.SpanId = t1.ParentSpanId LIMIT 1), 'root') as target FROM otel.otel_traces t1 WHERE TraceId = '$trace_id'"
+          }]
+        },
+        {
+          "title": "Span Attributes",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 28, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "rawSql": "SELECT SpanName, SpanAttributes FROM otel.otel_traces WHERE TraceId = '$trace_id' AND SpanAttributes != '{}'"
+          }]
+        },
+        {
+          "title": "Resource Attributes",
+          "type": "table",
+          "gridPos": {"x": 12, "y": 28, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "rawSql": "SELECT DISTINCT ServiceName, ResourceAttributes FROM otel.otel_traces WHERE TraceId = '$trace_id'"
+          }]
+        }
+      ]
+    }

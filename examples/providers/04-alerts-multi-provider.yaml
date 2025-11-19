@@ -1,0 +1,262 @@
+# Multi-Provider Alert Examples
+# Demonstrates routing different alerts to different providers
+
+---
+# Contact Point using Grafana provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: grafana-slack
+  namespace: monitoring
+spec:
+  # Explicitly use Grafana provider
+  alertingProviderRef:
+    name: grafana
+
+  type: slack
+  slack:
+    webhookURLSecret:
+      name: slack-webhooks
+      key: team-channel
+    channel: "#grafana-alerts"
+    title: "Grafana Alert: {{ .CommonAnnotations.summary }}"
+
+---
+# Contact Point using Alertmanager provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: alertmanager-pagerduty
+  namespace: monitoring
+spec:
+  # Use Alertmanager provider
+  alertingProviderRef:
+    name: alertmanager
+
+  type: pagerduty
+  pagerduty:
+    integrationKeySecret:
+      name: pagerduty-keys
+      key: integration-key
+    severity: critical
+    class: infrastructure
+    component: azure-otel
+
+---
+# Secret for PagerDuty
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pagerduty-keys
+  namespace: monitoring
+type: Opaque
+stringData:
+  integration-key: "REPLACE_WITH_PAGERDUTY_INTEGRATION_KEY"
+
+---
+# Alert Rule: Use Grafana for application alerts
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: app-error-rate-grafana
+  namespace: monitoring
+spec:
+  # Use Grafana provider for application-level alerts
+  alertingProviderRef:
+    name: grafana
+
+  alert:
+    name: "Application Error Rate (Grafana)"
+    severity: warning
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 5.0
+    for: 5m
+    annotations:
+      summary: "Error rate {{ $value }}%"
+    labels:
+      team: application
+      severity: warning
+      provider: grafana
+
+---
+# Alert Rule: Use Grafana Cloud for cross-cluster alerts
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: global-sla-breach
+  namespace: monitoring
+spec:
+  # Use Grafana Cloud for global/multi-cluster alerts
+  alertingProviderRef:
+    name: grafana-cloud
+
+  alert:
+    name: "Global SLA Breach"
+    severity: critical
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT avg(Duration) / 1000000 as avg_latency_ms
+      FROM otel.otel_traces
+      WHERE ParentSpanId = ''
+        AND Timestamp >= now() - INTERVAL 15 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 5000  # 5 seconds
+    for: 15m
+    annotations:
+      summary: "Global SLA breach: {{ $value }}ms average latency"
+      description: "Average latency exceeds 5s SLA across all services"
+    labels:
+      team: platform
+      severity: critical
+      scope: global
+      provider: grafana-cloud
+
+---
+# Alert Rule: Different teams use different providers
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: infrastructure-cpu-grafana
+  namespace: monitoring
+spec:
+  alertingProviderRef:
+    name: grafana
+
+  alert:
+    name: "Infrastructure: High CPU (Grafana)"
+    severity: warning
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT avg(Value) as cpu_percent
+      FROM otel.otel_metrics_gauge
+      WHERE MetricName = 'system.cpu.utilization'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 80
+    for: 10m
+    annotations:
+      summary: "CPU usage at {{ $value }}%"
+    labels:
+      team: infrastructure
+      severity: warning
+      signal_type: metrics
+
+---
+# Notification Policy for Grafana provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: grafana-policy
+  namespace: monitoring
+spec:
+  alertingProviderRef:
+    name: grafana
+
+  groupBy:
+    - service
+    - severity
+  groupWait: 30s
+  groupInterval: 5m
+  repeatInterval: 4h
+
+  matchers:
+    - label: provider
+      operator: =
+      value: grafana
+
+  receivers:
+    - contactPointRef:
+        name: grafana-slack
+
+  # Nested policies for severity routing
+  nestedPolicies:
+    - matchers:
+        - label: severity
+          operator: =
+          value: critical
+      receivers:
+        - contactPointRef:
+            name: grafana-slack
+        # Could add PagerDuty here for critical alerts
+      repeatInterval: 1h  # More frequent for critical
+
+---
+# Example: Use different providers for different environments
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: production-alerts
+  namespace: monitoring
+spec:
+  # Production uses Grafana with full features
+  alertingProviderRef:
+    name: grafana
+
+  alert:
+    name: "Production Service Health"
+    severity: critical
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') as errors
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['deployment.environment'] = 'production'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+    condition:
+      type: threshold
+      operator: gt
+      value: 100
+    for: 5m
+    labels:
+      environment: production
+      severity: critical
+
+---
+# Example: Staging uses basic Alertmanager
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: staging-policy
+  namespace: monitoring
+spec:
+  # Staging uses simpler Alertmanager
+  alertingProviderRef:
+    name: alertmanager
+
+  groupBy:
+    - service
+  groupWait: 1m
+  groupInterval: 10m
+  repeatInterval: 24h  # Less frequent for staging
+
+  matchers:
+    - label: environment
+      operator: =
+      value: staging
+
+  receivers:
+    - contactPointRef:
+        name: alertmanager-pagerduty

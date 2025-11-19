@@ -1,0 +1,80 @@
+# Grafana Provider Configuration
+# This sets up Grafana as the default alerting provider
+
+---
+# Secret containing Grafana API key
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-api-key
+  namespace: monitoring
+type: Opaque
+stringData:
+  api-key: "REPLACE_WITH_YOUR_GRAFANA_API_KEY"
+  # To generate:
+  # 1. Port-forward to Grafana: kubectl port-forward -n monitoring svc/grafana 3000:3000
+  # 2. Open http://localhost:3000
+  # 3. Go to Administration → Service Accounts → Create service account
+  # 4. Add token with "Editor" role
+  # 5. Copy token and replace above
+
+---
+# AlertingProvider CRD pointing to Grafana
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  # Set as default provider for this namespace
+  default: true
+
+  # Provider type
+  type: grafana
+
+  # Grafana endpoint (assumes Grafana deployed in same cluster)
+  endpoint: http://grafana.monitoring.svc.cluster.local:3000
+
+  # Authentication using API key
+  authentication:
+    type: token
+    tokenSecret:
+      name: grafana-api-key
+      key: api-key
+
+  # Optional: Grafana-specific settings
+  settings:
+    # Organization ID (default is 1)
+    orgId: "1"
+
+    # Default folder for alerts
+    folderUID: "azure-otel-alerts"
+
+---
+# Create the alerts folder in Grafana (optional - can also create via UI)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: create-grafana-folder
+  namespace: monitoring
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: create-folder
+          image: curlimages/curl:latest
+          env:
+            - name: GRAFANA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-api-key
+                  key: api-key
+          command:
+            - sh
+            - -c
+            - |
+              curl -X POST http://grafana.monitoring.svc.cluster.local:3000/api/folders \
+                -H "Authorization: Bearer $GRAFANA_API_KEY" \
+                -H "Content-Type: application/json" \
+                -d '{"uid":"azure-otel-alerts","title":"Azure OTel Alerts"}'

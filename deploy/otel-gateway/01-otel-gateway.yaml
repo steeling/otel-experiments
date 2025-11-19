@@ -1,0 +1,223 @@
+---
+# OpenTelemetry Collector Gateway with ClickHouse Exporter
+# This receives OTLP data from Alloy collectors and writes to ClickHouse
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-gateway-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    extensions:
+      # Health check extension for k8s probes
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      # OTLP gRPC receiver for metrics, traces, and logs
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      # Batch processor for efficient data handling
+      batch:
+        timeout: 10s
+        send_batch_size: 1000
+        send_batch_max_size: 1500
+
+      # Memory limiter to prevent OOM
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 75
+        spike_limit_percentage: 20
+
+      # Add resource attributes
+      resource:
+        attributes:
+          - key: service.namespace
+            from_attribute: k8s.namespace.name
+            action: upsert
+          - key: deployment.environment
+            value: "production"
+            action: insert
+
+    exporters:
+      # ClickHouse exporter for all signals
+      clickhouse:
+        endpoint: tcp://clickhouse.clickhouse.svc.cluster.local:9000
+        database: otel
+        ttl: 72h  # Keep data for 3 days
+        timeout: 10s
+
+        # Table names
+        logs_table_name: otel_logs
+        traces_table_name: otel_traces
+        metrics_table_name: otel_metrics
+
+      # Debug exporter for troubleshooting
+      debug:
+        verbosity: basic
+        sampling_initial: 5
+        sampling_thereafter: 200
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        # Metrics pipeline
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch, resource]
+          exporters: [clickhouse]
+
+        # Traces pipeline
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, batch, resource]
+          exporters: [clickhouse]
+
+        # Logs pipeline
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch, resource]
+          exporters: [clickhouse]
+
+      telemetry:
+        logs:
+          level: info
+        metrics:
+          address: 0.0.0.0:8888
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-gateway
+  namespace: monitoring
+  labels:
+    app: otel-gateway
+spec:
+  selector:
+    app: otel-gateway
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+    - name: metrics
+      port: 8888
+      targetPort: 8888
+      protocol: TCP
+  type: ClusterIP
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-gateway
+  namespace: monitoring
+  labels:
+    app: otel-gateway
+spec:
+  replicas: 2  # HA setup
+  selector:
+    matchLabels:
+      app: otel-gateway
+  template:
+    metadata:
+      labels:
+        app: otel-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8888"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: otel-collector
+          # Use contrib image which includes ClickHouse exporter
+          image: otel/opentelemetry-collector-contrib:0.93.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - /otelcol-contrib
+            - --config=/conf/config.yaml
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+            - name: otlp-http
+              containerPort: 4318
+              protocol: TCP
+            - name: metrics
+              containerPort: 8888
+              protocol: TCP
+            - name: health
+              containerPort: 13133
+              protocol: TCP
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: config
+          configMap:
+            name: otel-gateway-config
+            items:
+              - key: config.yaml
+                path: config.yaml
+
+---
+# ServiceMonitor for monitoring the gateway itself
+# NOTE: ServiceMonitor requires Prometheus Operator CRDs to be installed.
+# This is optional - the gateway will work without it. To enable ServiceMonitor support,
+# install Prometheus Operator first, then uncomment the resource below.
+#
+# apiVersion: monitoring.coreos.com/v1
+# kind: ServiceMonitor
+# metadata:
+#   name: otel-gateway
+#   namespace: monitoring
+#   labels:
+#     app: otel-gateway
+# spec:
+#   selector:
+#     matchLabels:
+#       app: otel-gateway
+#   endpoints:
+#     - port: metrics
+#       interval: 30s
+#       path: /metrics

@@ -1,0 +1,147 @@
+# ==========================================
+# Step 2: Configure Alerting
+# ==========================================
+# Setup notification channels and routing
+
+---
+# Secret: Slack Webhook URL
+apiVersion: v1
+kind: Secret
+metadata:
+  name: slack-webhooks
+  namespace: monitoring
+type: Opaque
+stringData:
+  team-channel: "https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK"
+  # Replace with your actual Slack webhook URL
+
+---
+# Secret: PagerDuty Integration Key
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pagerduty-keys
+  namespace: monitoring
+type: Opaque
+stringData:
+  integration-key: "YOUR_PAGERDUTY_INTEGRATION_KEY"
+  # Replace with your actual PagerDuty integration key
+
+---
+# Contact Point: Slack for team notifications
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: slack-team
+  namespace: monitoring
+spec:
+  # Uses default alerting provider (managed-grafana)
+  # alertingProviderRef:
+  #   name: managed-grafana  # Optional - uses default
+
+  type: slack
+
+  slack:
+    webhookURLSecret:
+      name: slack-webhooks
+      key: team-channel
+
+    channel: "#production-alerts"
+    username: "Azure OTel Platform"
+    iconEmoji: ":warning:"
+
+    title: |
+      {{ .Status | toUpper }} - {{ .CommonAnnotations.summary }}
+
+    text: |
+      *Alert:* {{ .GroupLabels.alertname }}
+      *Service:* {{ .GroupLabels.service }}
+      *Severity:* {{ .CommonLabels.severity }}
+      *Status:* {{ .Status }}
+
+      {{ .CommonAnnotations.description }}
+
+      <{{ .CommonAnnotations.dashboard }}|View Dashboard> | <{{ .CommonAnnotations.runbook }}|Runbook>
+
+---
+# Contact Point: PagerDuty for critical issues
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: pagerduty-oncall
+  namespace: monitoring
+spec:
+  type: pagerduty
+
+  pagerduty:
+    integrationKeySecret:
+      name: pagerduty-keys
+      key: integration-key
+
+    severity: critical
+    class: production
+    component: azure-otel-platform
+
+    summary: |
+      {{ .CommonAnnotations.summary }}
+
+    details:
+      service: "{{ .GroupLabels.service }}"
+      severity: "{{ .CommonLabels.severity }}"
+      error_rate: "{{ .CommonLabels.error_rate }}"
+
+---
+# Notification Policy: Route alerts based on severity
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: critical-sla
+  namespace: monitoring
+spec:
+  # Group alerts by service and severity
+  groupBy:
+    - service
+    - severity
+
+  # Wait 30s before sending first notification (for grouping)
+  groupWait: 30s
+
+  # Send updates every 5 minutes
+  groupInterval: 5m
+
+  # Repeat notifications every 4 hours
+  repeatInterval: 4h
+
+  # Default: all alerts go to Slack
+  receivers:
+    - contactPointRef:
+        name: slack-team
+
+  # Nested policies for special cases
+  nestedPolicies:
+    # Critical alerts: Slack + PagerDuty
+    - matchers:
+        - label: severity
+          operator: =
+          value: critical
+      receivers:
+        - contactPointRef:
+            name: slack-team
+        - contactPointRef:
+            name: pagerduty-oncall
+      repeatInterval: 1h  # More frequent for critical
+
+    # Warning alerts: Just Slack, less frequent
+    - matchers:
+        - label: severity
+          operator: =
+          value: warning
+      receivers:
+        - contactPointRef:
+            name: slack-team
+      repeatInterval: 12h
+
+# Platform creates these in Grafana automatically:
+# ✓ Contact points configured
+# ✓ Notification routing tree setup
+# ✓ Secrets securely passed to Grafana

@@ -1,0 +1,109 @@
+# Enhanced Collector CRD - Can reference Storage resources
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: Collector
+metadata:
+  name: production-with-storage
+  namespace: monitoring
+spec:
+  mode: both
+
+  daemonset:
+    enabled: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+
+  statefulset:
+    enabled: true
+    replicas: 2
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+
+  receivers:
+    otlp:
+      grpc:
+        enabled: true
+      http:
+        enabled: true
+
+  processors:
+    global:
+      - name: batch
+        type: batch
+      - name: k8sattributes
+        type: k8sattributes
+
+  # ==========================================
+  # Storage References (NEW!)
+  # ==========================================
+  # Reference Storage CRDs instead of manual exporter config
+
+  storageRefs:
+    # Reference a Storage resource
+    - name: clickhouse-simple
+      signals:
+        - metrics
+        - logs
+        - traces
+        - profiles
+
+    # Can reference multiple backends
+    - name: azure-monitor
+      signals:
+        - metrics
+        - traces
+
+  # ==========================================
+  # Or use manual exporters (backward compatible)
+  # ==========================================
+  exporters:
+    - name: custom
+      type: otlphttp
+      endpoint: https://custom.example.com:4318
+      signals:
+        - metrics
+
+---
+# Example: Collector with just Storage reference (simplest!)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: Collector
+metadata:
+  name: super-simple
+  namespace: monitoring
+spec:
+  mode: daemonset
+
+  # Just reference a Storage - that's it!
+  storageRefs:
+    - name: clickhouse-simple
+
+---
+# Example: Multi-backend with Storage refs
+apiVersion: monitoring.azure.com/v1alpha1
+kind: Collector
+metadata:
+  name: multi-backend
+  namespace: monitoring
+spec:
+  mode: both
+
+  storageRefs:
+    # Metrics to Prometheus
+    - name: metrics-backend  # Prometheus Storage
+      signals: [metrics]
+
+    # Traces to Tempo
+    - name: traces-backend   # Tempo Storage
+      signals: [traces]
+
+    # Logs to Loki
+    - name: logs-backend     # Loki Storage
+      signals: [logs]
+
+    # Everything to ClickHouse for long-term storage
+    - name: clickhouse-simple
+      signals: [metrics, logs, traces, profiles]

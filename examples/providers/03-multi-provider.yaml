@@ -1,0 +1,143 @@
+# Multi-Provider Configuration
+# This demonstrates using both Grafana and Alertmanager providers
+
+---
+# AlertingProvider 1: Grafana (default)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  default: true  # Default provider for the namespace
+  type: grafana
+  endpoint: http://grafana.monitoring.svc.cluster.local:3000
+  authentication:
+    type: token
+    tokenSecret:
+      name: grafana-api-key
+      key: api-key
+
+---
+# AlertingProvider 2: Alertmanager
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  default: false  # Not default, must be explicitly referenced
+  type: alertmanager
+  endpoint: http://alertmanager.monitoring.svc.cluster.local:9093
+  authentication:
+    type: none  # Alertmanager typically doesn't require auth in-cluster
+
+---
+# AlertingProvider 3: Grafana Cloud (for multi-cluster/hybrid scenarios)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: grafana-cloud
+  namespace: monitoring
+spec:
+  default: false
+  type: grafana
+  endpoint: https://myorg.grafana.net
+  authentication:
+    type: token
+    tokenSecret:
+      name: grafana-cloud-credentials
+      key: api-key
+  tls:
+    insecureSkipVerify: false
+  settings:
+    orgId: "12345"
+    folderUID: "azure-otel"
+
+---
+# Secret for Grafana Cloud (example)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-cloud-credentials
+  namespace: monitoring
+type: Opaque
+stringData:
+  api-key: "REPLACE_WITH_GRAFANA_CLOUD_TOKEN"
+
+---
+# Deploy Alertmanager (if not already deployed)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+
+    route:
+      group_by: ['alertname', 'cluster', 'service']
+      group_wait: 10s
+      group_interval: 10s
+      repeat_interval: 12h
+      receiver: 'default'
+
+    receivers:
+      - name: 'default'
+        slack_configs:
+          - api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+            channel: '#alerts'
+            title: 'Alertmanager Notification'
+            text: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.26.0
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+          ports:
+            - containerPort: 9093
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager
+            - name: storage
+              mountPath: /alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+        - name: storage
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  selector:
+    app: alertmanager
+  ports:
+    - port: 9093
+      targetPort: 9093
+  type: ClusterIP

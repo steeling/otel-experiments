@@ -1,0 +1,156 @@
+# Profiles & Performance Dashboard
+# CPU, Memory, and Performance Profiling
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-profiles-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "true"
+data:
+  profiles.json: |
+    {
+      "title": "Continuous Profiling",
+      "uid": "azure-otel-profiles",
+      "tags": ["azure-otel", "profiles", "performance"],
+      "timezone": "browser",
+      "schemaVersion": 16,
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "type": "query",
+            "datasource": "Pyroscope",
+            "query": "label_values(service_name)",
+            "refresh": 2,
+            "multi": false
+          },
+          {
+            "name": "profile_type",
+            "type": "custom",
+            "options": [
+              {"text": "CPU", "value": "process_cpu:cpu:nanoseconds:cpu:nanoseconds"},
+              {"text": "Memory Allocations", "value": "memory:alloc_objects:count:space:bytes"},
+              {"text": "Memory In-Use", "value": "memory:inuse_objects:count:space:bytes"},
+              {"text": "Goroutines", "value": "goroutine:goroutine:count::"}
+            ],
+            "current": {"text": "CPU", "value": "process_cpu:cpu:nanoseconds:cpu:nanoseconds"}
+          }
+        ]
+      },
+      "panels": [
+        {
+          "title": "CPU Profile Flamegraph",
+          "type": "flamegraph",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 12},
+          "datasource": "Pyroscope",
+          "targets": [{
+            "profileTypeId": "$profile_type",
+            "labelSelector": "{service_name=\"$service\"}",
+            "queryType": "profile"
+          }],
+          "options": {
+            "collapsed": false,
+            "textAlign": "left"
+          }
+        },
+        {
+          "title": "CPU Usage Over Time",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+          "datasource": "Pyroscope",
+          "targets": [{
+            "profileTypeId": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "labelSelector": "{service_name=\"$service\"}",
+            "queryType": "metrics"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "color": {"mode": "palette-classic"}
+            }
+          }
+        },
+        {
+          "title": "Memory Usage Over Time",
+          "type": "timeseries",
+          "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+          "datasource": "Pyroscope",
+          "targets": [{
+            "profileTypeId": "memory:inuse_space:bytes:space:bytes",
+            "labelSelector": "{service_name=\"$service\"}",
+            "queryType": "metrics"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "color": {"mode": "palette-classic"}
+            }
+          }
+        },
+        {
+          "title": "Top Functions by CPU Time",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
+          "datasource": "Pyroscope",
+          "targets": [{
+            "profileTypeId": "$profile_type",
+            "labelSelector": "{service_name=\"$service\"}",
+            "queryType": "profile"
+          }],
+          "transformations": [{
+            "id": "sortBy",
+            "options": {
+              "fields": {},
+              "sort": [{"field": "Value", "desc": true}]
+            }
+          }],
+          "options": {
+            "showHeader": true
+          }
+        },
+        {
+          "title": "Goroutines Over Time",
+          "type": "timeseries",
+          "gridPos": {"x": 12, "y": 20, "w": 12, "h": 8},
+          "datasource": "Pyroscope",
+          "targets": [{
+            "profileTypeId": "goroutine:goroutine:count::",
+            "labelSelector": "{service_name=\"$service\"}",
+            "queryType": "metrics"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {"mode": "palette-classic"}
+            }
+          }
+        },
+        {
+          "title": "Profile Comparison (Now vs 1h ago)",
+          "type": "flamegraph",
+          "gridPos": {"x": 0, "y": 28, "w": 24, "h": 12},
+          "datasource": "Pyroscope",
+          "targets": [
+            {
+              "profileTypeId": "$profile_type",
+              "labelSelector": "{service_name=\"$service\"}",
+              "queryType": "profile",
+              "refId": "A"
+            },
+            {
+              "profileTypeId": "$profile_type",
+              "labelSelector": "{service_name=\"$service\"}",
+              "queryType": "profile",
+              "refId": "B",
+              "timeShift": "1h"
+            }
+          ],
+          "options": {
+            "mode": "diff",
+            "collapsed": false
+          }
+        }
+      ]
+    }

@@ -1,0 +1,493 @@
+---
+# Additional Dashboards for Traces and Profiles
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-advanced
+  namespace: monitoring
+data:
+  traces.json: |
+    {
+      "title": "Azure OTel - Traces",
+      "uid": "azure-otel-traces",
+      "tags": ["azure-otel", "traces"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Trace Rate",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, count(DISTINCT TraceId) as traces FROM otel.otel_traces WHERE time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "traces/min"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "title": "P50 Latency",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, quantile(0.50)(Duration) / 1000000 as p50 FROM otel.otel_traces WHERE ParentSpanId = '' AND time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 0, "lineWidth": 2},
+              "unit": "ms"
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "P99 Latency",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, quantile(0.99)(Duration) / 1000000 as p99 FROM otel.otel_traces WHERE ParentSpanId = '' AND time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 0, "lineWidth": 2},
+              "unit": "ms",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 500, "color": "yellow"},
+                  {"value": 1000, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 4,
+          "title": "Error Rate",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces WHERE time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "custom": {"fillOpacity": 20},
+              "unit": "percent",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 1, "color": "yellow"},
+                  {"value": 5, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 5,
+          "title": "Traces by Service",
+          "type": "piechart",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['service.name'] as service, count(DISTINCT TraceId) as traces FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR GROUP BY service ORDER BY traces DESC",
+            "format": 1
+          }],
+          "options": {
+            "legend": {"displayMode": "table", "placement": "right"},
+            "pieType": "donut"
+          }
+        },
+        {
+          "id": 6,
+          "title": "Slowest Operations (P95)",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 16},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT SpanName, quantile(0.50)(Duration) / 1000000 as p50_ms, quantile(0.95)(Duration) / 1000000 as p95_ms, quantile(0.99)(Duration) / 1000000 as p99_ms, count() as count FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR GROUP BY SpanName ORDER BY p95_ms DESC LIMIT 20",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "SpanName": "Operation",
+                "p50_ms": "P50 (ms)",
+                "p95_ms": "P95 (ms)",
+                "p99_ms": "P99 (ms)",
+                "count": "Count"
+              }
+            }
+          }]
+        },
+        {
+          "id": 7,
+          "title": "Error Traces",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 16},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, TraceId, SpanName, Duration / 1000000 as duration_ms, StatusMessage FROM otel.otel_traces WHERE StatusCode = 'STATUS_CODE_ERROR' AND Timestamp >= now() - INTERVAL 1 HOUR ORDER BY Timestamp DESC LIMIT 50",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "Timestamp": "Time",
+                "TraceId": "Trace ID",
+                "SpanName": "Operation",
+                "duration_ms": "Duration (ms)",
+                "StatusMessage": "Error"
+              }
+            }
+          }]
+        },
+        {
+          "id": 8,
+          "title": "Trace Search (by ID)",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 26},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, TraceId, SpanId, ParentSpanId, SpanName, Duration / 1000000 as duration_ms, StatusCode, SpanAttributes FROM otel.otel_traces WHERE TraceId = '${trace_id:text}' ORDER BY Timestamp",
+            "format": 1
+          }]
+        },
+        {
+          "id": 9,
+          "title": "Service Dependencies",
+          "type": "nodeGraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 36},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT DISTINCT ResourceAttributes['service.name'] as source, SpanAttributes['peer.service'] as target, count() as requests FROM otel.otel_traces WHERE SpanAttributes['peer.service'] != '' AND Timestamp >= now() - INTERVAL 1 HOUR GROUP BY source, target",
+            "format": 1
+          }]
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "trace_id",
+            "type": "textbox",
+            "label": "Trace ID",
+            "current": {"value": ""}
+          }
+        ]
+      }
+    }
+
+  profiles.json: |
+    {
+      "title": "Azure OTel - Profiles",
+      "uid": "azure-otel-profiles",
+      "tags": ["azure-otel", "profiles"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "CPU Profile - Flamegraph",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }]
+        },
+        {
+          "id": 2,
+          "title": "Memory Profile - Heap In-Use",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "memory:inuse_space:bytes:space:bytes",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }]
+        },
+        {
+          "id": 3,
+          "title": "CPU Usage Over Time",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "queryType": "metrics",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "ns"
+            }
+          }
+        },
+        {
+          "id": 4,
+          "title": "Memory Allocations Over Time",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "memory:alloc_space:bytes:space:bytes",
+            "queryType": "metrics",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "bytes"
+            }
+          }
+        },
+        {
+          "id": 5,
+          "title": "Goroutines Profile",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 32},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "goroutines:goroutine:count::count",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }]
+        },
+        {
+          "id": 6,
+          "title": "Mutex Contention",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 12, "x": 0, "y": 44},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "mutex:contentions:count::count",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }]
+        },
+        {
+          "id": 7,
+          "title": "Block Profile",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 12, "x": 12, "y": 44},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "block:contentions:count::count",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\"${service:regex}\"}"
+          }]
+        },
+        {
+          "id": 8,
+          "title": "Profile Comparison (Diff)",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 56},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "queryType": "both",
+            "labelSelector": "{service_name=~\"${service:regex}\"}",
+            "groupBy": []
+          }],
+          "options": {
+            "diffMode": true
+          }
+        },
+        {
+          "id": 9,
+          "title": "Top Functions by CPU Time",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 68},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\"${service:regex}\"}",
+            "groupBy": ["function"]
+          }]
+        },
+        {
+          "id": 10,
+          "title": "Applications with Profiles",
+          "type": "stat",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 68},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "queryType": "profileMetrics",
+            "labelSelector": "{}"
+          }],
+          "options": {
+            "textMode": "value_and_name",
+            "graphMode": "none"
+          }
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "type": "query",
+            "label": "Service",
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "query": "label_values(service_name)",
+            "current": {"value": ".*"},
+            "multi": false,
+            "includeAll": true,
+            "allValue": ".*"
+          }
+        ]
+      }
+    }
+
+  kubernetes.json: |
+    {
+      "title": "Azure OTel - Kubernetes",
+      "uid": "azure-otel-kubernetes",
+      "tags": ["azure-otel", "kubernetes"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Cluster CPU Usage",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, sum(Value) as value FROM otel.otel_metrics_gauge WHERE MetricName = 'container_cpu_usage_seconds_total' AND time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "percent"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "title": "Cluster Memory Usage",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, sum(Value) / 1024 / 1024 / 1024 as value FROM otel.otel_metrics_gauge WHERE MetricName = 'container_memory_working_set_bytes' AND time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "GiB"
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "Pod Count by Namespace",
+          "type": "bargauge",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['k8s.namespace.name'] as namespace, count(DISTINCT ResourceAttributes['k8s.pod.name']) as pods FROM otel.otel_metrics_gauge WHERE TimeUnix >= now() - INTERVAL 5 MINUTE GROUP BY namespace ORDER BY pods DESC LIMIT 10",
+            "format": 1
+          }],
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "gradient"
+          }
+        },
+        {
+          "id": 4,
+          "title": "Container Restarts",
+          "type": "stat",
+          "gridPos": {"h": 4, "w": 8, "x": 8, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT sum(Value) as restarts FROM otel.otel_metrics_sum WHERE MetricName = 'kube_pod_container_status_restarts_total' AND TimeUnix >= now() - INTERVAL 1 HOUR",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 5, "color": "yellow"},
+                  {"value": 10, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 5,
+          "title": "Node Count",
+          "type": "stat",
+          "gridPos": {"h": 4, "w": 8, "x": 16, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT count(DISTINCT ResourceAttributes['k8s.node.name']) as nodes FROM otel.otel_metrics_gauge WHERE TimeUnix >= now() - INTERVAL 5 MINUTE",
+            "format": 1
+          }]
+        },
+        {
+          "id": 6,
+          "title": "Top Pods by CPU",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod, avg(Value) as cpu FROM otel.otel_metrics_gauge WHERE MetricName LIKE '%cpu%' AND TimeUnix >= now() - INTERVAL 5 MINUTE GROUP BY namespace, pod ORDER BY cpu DESC LIMIT 20",
+            "format": 1
+          }]
+        },
+        {
+          "id": 7,
+          "title": "Top Pods by Memory",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod, avg(Value) / 1024 / 1024 as memory_mb FROM otel.otel_metrics_gauge WHERE MetricName LIKE '%memory%' AND TimeUnix >= now() - INTERVAL 5 MINUTE GROUP BY namespace, pod ORDER BY memory_mb DESC LIMIT 20",
+            "format": 1
+          }]
+        }
+      ]
+    }

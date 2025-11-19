@@ -1,0 +1,226 @@
+# ResourceGraphDefinition for Collector CRD
+# This transforms Collector resources into Alloy CRs managed by alloy-operator
+
+apiVersion: kro.run/v1alpha1
+kind: ResourceGraphDefinition
+metadata:
+  name: collector
+  namespace: monitoring
+spec:
+  # Define the schema for our Collector CRD
+  schema:
+    apiVersion: monitoring.azure.com/v1alpha1
+    kind: Collector
+    spec:
+      # Deployment mode
+      mode: string | default="daemonset"  # daemonset, statefulset, both, deployment
+
+      # DaemonSet configuration
+      daemonset:
+        enabled: boolean | default=true
+        hostNetwork: boolean | default=false
+        hostPID: boolean | default=false
+        resources: object
+        volumeMounts: array
+        volumes: array
+
+      # StatefulSet configuration
+      statefulset:
+        enabled: boolean | default=false
+        replicas: integer | default=2
+        resources: object
+        volumeMounts: array
+        volumes: array
+
+      # Deployment configuration
+      deployment:
+        enabled: boolean | default=false
+        replicas: integer | default=1
+        resources: object
+        volumeMounts: array
+        volumes: array
+
+      # Image configuration
+      image:
+        repository: string | default="grafana/alloy"
+        tag: string | default="latest"
+        pullPolicy: string | default="IfNotPresent"
+
+      # Receivers configuration
+      receivers: object
+
+      # Processors configuration
+      processors: object
+
+      # Exporters configuration
+      exporters: array
+
+      # Storage references
+      storageRefs: array
+
+      # Raw Alloy config (escape hatch)
+      rawAlloyConfig: string
+
+    status:
+      # Status fields from the Alloy CR
+      ready: ${alloy_daemonset.status.conditions[?(@.type=="Ready")].status} || ${alloy_statefulset.status.conditions[?(@.type=="Ready")].status}
+      phase: ${alloy_daemonset.status.phase} || ${alloy_statefulset.status.phase}
+      observedGeneration: ${alloy_daemonset.status.observedGeneration} || ${alloy_statefulset.status.observedGeneration}
+
+  # Define the resources this creates
+  resources:
+    # ServiceAccount for the collector
+    - id: serviceaccount
+      template:
+        apiVersion: v1
+        kind: ServiceAccount
+        metadata:
+          name: ${schema.metadata.name}-collector
+          namespace: ${schema.metadata.namespace}
+
+    # ClusterRole for Kubernetes discovery
+    - id: clusterrole
+      template:
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: ${schema.metadata.name}-collector
+        rules:
+          - apiGroups: [""]
+            resources: ["nodes", "nodes/proxy", "nodes/metrics", "services", "endpoints", "pods"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: [""]
+            resources: ["configmaps"]
+            verbs: ["get"]
+          - apiGroups: ["monitoring.coreos.com"]
+            resources: ["servicemonitors", "podmonitors"]
+            verbs: ["get", "list", "watch"]
+          - apiGroups: ["networking.k8s.io"]
+            resources: ["ingresses"]
+            verbs: ["get", "list", "watch"]
+
+    # ClusterRoleBinding
+    - id: clusterrolebinding
+      template:
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: ${schema.metadata.name}-collector
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: ClusterRole
+          name: ${clusterrole.metadata.name}
+        subjects:
+          - kind: ServiceAccount
+            name: ${serviceaccount.metadata.name}
+            namespace: ${schema.metadata.namespace}
+
+    # ConfigMap for Alloy configuration
+    - id: configmap
+      template:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ${schema.metadata.name}-config
+          namespace: ${schema.metadata.namespace}
+        data:
+          config.alloy: |
+            // Generated Alloy configuration from Collector CRD
+
+            // Receivers
+            ${schema.spec.rawAlloyConfig != "" ? schema.spec.rawAlloyConfig : "// Auto-generated config"}
+
+    # Alloy DaemonSet (if mode is daemonset or both)
+    - id: alloy_daemonset
+      includeWhen:
+        - ${schema.spec.mode == "daemonset" || schema.spec.mode == "both"}
+      template:
+        apiVersion: alloy.grafana.com/v1alpha1
+        kind: Alloy
+        metadata:
+          name: ${schema.metadata.name}-daemonset
+          namespace: ${schema.metadata.namespace}
+          labels:
+            app: ${schema.metadata.name}-daemonset
+            tier: daemonset
+        spec:
+          mode: DaemonSet
+          image:
+            repository: ${schema.spec.image.repository}
+            tag: ${schema.spec.image.tag}
+            pullPolicy: ${schema.spec.image.pullPolicy}
+          serviceAccount:
+            name: ${serviceaccount.metadata.name}
+          configMap:
+            name: ${configmap.metadata.name}
+            key: config.alloy
+          hostNetwork: ${schema.spec.daemonset.hostNetwork}
+          hostPID: ${schema.spec.daemonset.hostPID}
+          resources: ${schema.spec.daemonset.resources}
+          volumeMounts: ${schema.spec.daemonset.volumeMounts}
+          volumes: ${schema.spec.daemonset.volumes}
+
+    # Alloy StatefulSet (if mode is statefulset or both)
+    - id: alloy_statefulset
+      includeWhen:
+        - ${schema.spec.mode == "statefulset" || schema.spec.mode == "both"}
+      template:
+        apiVersion: alloy.grafana.com/v1alpha1
+        kind: Alloy
+        metadata:
+          name: ${schema.metadata.name}-statefulset
+          namespace: ${schema.metadata.namespace}
+          labels:
+            app: ${schema.metadata.name}-statefulset
+            tier: statefulset
+        spec:
+          mode: StatefulSet
+          replicas: ${schema.spec.statefulset.replicas}
+          image:
+            repository: ${schema.spec.image.repository}
+            tag: ${schema.spec.image.tag}
+            pullPolicy: ${schema.spec.image.pullPolicy}
+          serviceAccount:
+            name: ${serviceaccount.metadata.name}
+          configMap:
+            name: ${configmap.metadata.name}
+            key: config.alloy
+          resources: ${schema.spec.statefulset.resources}
+          volumeMounts: ${schema.spec.statefulset.volumeMounts}
+          volumes: ${schema.spec.statefulset.volumes}
+
+    # Service for StatefulSet (if enabled)
+    - id: service
+      includeWhen:
+        - ${schema.spec.mode == "statefulset" || schema.spec.mode == "both"}
+      template:
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: ${schema.metadata.name}-statefulset
+          namespace: ${schema.metadata.namespace}
+          labels:
+            app: ${schema.metadata.name}-statefulset
+        spec:
+          clusterIP: None
+          selector:
+            app: ${schema.metadata.name}-statefulset
+          ports:
+            - name: otlp-grpc
+              port: 4317
+              protocol: TCP
+            - name: otlp-http
+              port: 4318
+              protocol: TCP
+            - name: jaeger-grpc
+              port: 14250
+              protocol: TCP
+            - name: jaeger-thrift-http
+              port: 14268
+              protocol: TCP
+            - name: zipkin
+              port: 9411
+              protocol: TCP
+            - name: metrics
+              port: 12345
+              protocol: TCP

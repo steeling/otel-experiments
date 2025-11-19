@@ -1,0 +1,661 @@
+# ScrapeConfig CRD - Defines what metrics, logs, or profiles to scrape
+# This resource references a Collector and configures scraping behavior
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: example-metrics
+  namespace: monitoring
+spec:
+  # ==========================================
+  # Collector Reference
+  # ==========================================
+  # Which collector should handle this scrape config
+  collectorRef:
+    name: production          # Collector name
+    # Optional: specify which tier (if collector has mode=both)
+    tier: statefulset         # daemonset | statefulset | any (default: any)
+
+  # ==========================================
+  # Signal Type
+  # ==========================================
+  type: metrics  # metrics | logs | profiles
+
+  # ==========================================
+  # METRICS Scraping Configuration
+  # ==========================================
+  metrics:
+    # Discovery mode
+    discovery: servicemonitor  # servicemonitor | podmonitor | annotations | static | kubernetes | kubelet
+
+    # Job name (optional, defaults to scrapeconfig name)
+    jobName: example-metrics
+
+    # Scrape interval
+    interval: 30s
+
+    # Scrape timeout
+    scrapeTimeout: 10s
+
+    # Honor labels from target (Prometheus compatibility)
+    honorLabels: false
+
+    # Honor timestamps from target
+    honorTimestamps: true
+
+    # ----------------
+    # ServiceMonitor-compatible
+    # ----------------
+    serviceMonitor:
+      # Service selector
+      selector:
+        matchLabels:
+          app: my-app
+        matchExpressions:
+          - key: tier
+            operator: In
+            values: [frontend, backend]
+
+      # Namespace selector
+      namespaceSelector:
+        any: false
+        matchNames:
+          - default
+          - production
+
+      # Endpoints to scrape
+      endpoints:
+        - port: metrics              # Port name or number
+          interval: 30s
+          scrapeTimeout: 10s
+          path: /metrics
+          scheme: http               # http | https
+
+          # TLS configuration
+          tlsConfig:
+            insecureSkipVerify: false
+            caFile: /etc/certs/ca.crt
+            certFile: /etc/certs/cert.crt
+            keyFile: /etc/certs/key.key
+            serverName: myservice.example.com
+
+          # Basic authentication
+          basicAuth:
+            username:
+              name: auth-secret
+              key: username
+            password:
+              name: auth-secret
+              key: password
+
+          # Bearer token authentication
+          bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+          # OR
+          bearerTokenSecret:
+            name: token-secret
+            key: token
+
+          # HTTP query parameters
+          params:
+            format: [prometheus]
+
+          # Honor labels/timestamps per endpoint
+          honorLabels: false
+          honorTimestamps: true
+
+          # Relabeling (applied before scraping)
+          relabelConfigs:
+            # Keep only certain services
+            - sourceLabels: [__meta_kubernetes_service_name]
+              regex: my-service
+              action: keep
+
+            # Drop metrics from specific namespaces
+            - sourceLabels: [__meta_kubernetes_namespace]
+              regex: kube-.*
+              action: drop
+
+            # Rename labels
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+              action: replace
+
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+              action: replace
+
+            # Add custom labels
+            - targetLabel: cluster
+              replacement: prod-us-east
+              action: replace
+
+            # Combine labels
+            - sourceLabels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_name]
+              separator: /
+              targetLabel: pod_path
+              action: replace
+
+            # Hash labels (for sharding)
+            - sourceLabels: [__address__]
+              modulus: 4
+              targetLabel: __tmp_hash
+              action: hashmod
+
+            # Label map (copy all matching labels)
+            - regex: __meta_kubernetes_service_label_(.+)
+              action: labelmap
+
+            # Drop labels
+            - regex: __meta_kubernetes_.*
+              action: labeldrop
+
+          # Metric relabeling (applied after scraping)
+          metricRelabelConfigs:
+            # Drop specific metrics
+            - sourceLabels: [__name__]
+              regex: go_.*
+              action: drop
+
+            # Drop metrics with specific label values
+            - sourceLabels: [status_code]
+              regex: 2.*
+              action: drop
+
+            # Rename metrics
+            - sourceLabels: [__name__]
+              regex: old_metric_(.+)
+              replacement: new_metric_${1}
+              targetLabel: __name__
+              action: replace
+
+            # Add metric labels
+            - targetLabel: environment
+              replacement: production
+              action: replace
+
+            # Keep only certain metrics
+            - sourceLabels: [__name__]
+              regex: http_.*|grpc_.*
+              action: keep
+
+    # ----------------
+    # PodMonitor-compatible
+    # ----------------
+    podMonitor:
+      # Pod selector
+      selector:
+        matchLabels:
+          app: my-app
+
+      # Namespace selector
+      namespaceSelector:
+        any: false
+        matchNames:
+          - default
+
+      # Pod metrics endpoints
+      podMetricsEndpoints:
+        - port: metrics
+          interval: 30s
+          path: /metrics
+
+          # Full relabeling support (same as serviceMonitor)
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_label_app]
+              targetLabel: app
+
+          metricRelabelConfigs:
+            - sourceLabels: [__name__]
+              regex: go_.*
+              action: drop
+
+    # ----------------
+    # Annotation-based (prometheus.io/scrape pattern)
+    # ----------------
+    annotations:
+      # Which annotations to look for
+      scrapeAnnotation: prometheus.io/scrape       # default: true/false
+      portAnnotation: prometheus.io/port           # default: metrics port
+      pathAnnotation: prometheus.io/path           # default: /metrics
+      schemeAnnotation: prometheus.io/scheme       # default: http
+
+      # Optional: filter by namespace/labels
+      namespaceSelector:
+        matchNames:
+          - default
+
+      podSelector:
+        matchLabels:
+          scrape: "true"
+
+      # Relabeling
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+          regex: "true"
+          action: keep
+
+      metricRelabelConfigs:
+        - sourceLabels: [__name__]
+          regex: go_.*
+          action: drop
+
+    # ----------------
+    # Static targets
+    # ----------------
+    static:
+      targets:
+        - "prometheus.monitoring.svc:9090"
+        - "node-exporter.monitoring.svc:9100"
+
+      # Labels to add to all targets
+      labels:
+        job: static-targets
+        environment: production
+
+      # Relabeling
+      relabelConfigs:
+        - targetLabel: cluster
+          replacement: prod-us-east
+
+      metricRelabelConfigs:
+        - sourceLabels: [__name__]
+          regex: go_.*
+          action: drop
+
+    # ----------------
+    # Kubernetes API discovery
+    # ----------------
+    kubernetes:
+      role: pod  # pod | service | endpoints | node | ingress
+
+      # Discovery mode (for DaemonSet optimization)
+      discoveryMode: api  # api | kubelet | node-local
+
+      # Namespace filter
+      namespaces:
+        names:
+          - kube-system
+
+      # Selectors (role-specific)
+      selectors:
+        - role: pod
+          label: app=kube-state-metrics
+        - role: service
+          field: metadata.name=kubernetes
+
+      # Node-local discovery (for DaemonSet - no API server calls)
+      nodeLocal:
+        enabled: false  # Enable for DaemonSet to use kubelet API
+        kubeletEndpoint: https://localhost:10250
+        # Uses service account to authenticate with local kubelet
+        # Only discovers pods on the same node as the collector
+
+      # Full relabeling support
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        # Node-specific meta labels
+        - sourceLabels: [__meta_kubernetes_node_name]
+          targetLabel: node
+        # Service-specific meta labels
+        - sourceLabels: [__meta_kubernetes_service_name]
+          targetLabel: service
+
+      metricRelabelConfigs:
+        - sourceLabels: [__name__]
+          regex: go_.*
+          action: drop
+
+    # ----------------
+    # Kubelet discovery (node-local, for DaemonSet - NO API server calls)
+    # ----------------
+    kubelet:
+      # Use kubelet API for pod discovery (only on local node)
+      # This is ideal for DaemonSets to avoid API server load on large clusters
+      enabled: true
+
+      # Kubelet endpoint (usually localhost for DaemonSet)
+      endpoint: https://localhost:10250
+
+      # TLS configuration
+      tlsConfig:
+        insecureSkipVerify: false
+        caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+      # Bearer token for authentication
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+      # Which metrics endpoints to scrape from kubelet
+      endpoints:
+        # Scrape pods on this node via kubelet's /metrics/cadvisor endpoint
+        - type: cadvisor
+          path: /metrics/cadvisor
+          interval: 30s
+
+        # Scrape kubelet's own metrics
+        - type: kubelet
+          path: /metrics
+          interval: 30s
+
+        # Scrape pods via kubelet's /pods endpoint for discovery
+        - type: pods
+          # Discover pods on this node and scrape their metrics endpoints
+          interval: 30s
+
+          # Pod selector (optional)
+          selector:
+            matchLabels:
+              scrape: "true"
+
+          # Port name or number to scrape
+          port: metrics
+
+      # Relabeling
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - sourceLabels: [__meta_kubernetes_node_name]
+          targetLabel: node
+        # Add label to indicate this is node-local discovery
+        - targetLabel: discovery_type
+          replacement: kubelet
+
+      metricRelabelConfigs:
+        - sourceLabels: [__name__]
+          regex: go_.*
+          action: drop
+
+  # ==========================================
+  # PROFILES Scraping Configuration
+  # ==========================================
+  profiles:
+    # Discovery mode
+    discovery: http  # http | beyla | annotations | static
+
+    # Job name
+    jobName: app-profiles
+
+    # Scrape interval
+    interval: 60s
+
+    # ----------------
+    # HTTP scraping (for Go pprof endpoints)
+    # ----------------
+    http:
+      # Service/Pod discovery
+      selector:
+        matchLabels:
+          profile: "true"
+
+      # Namespace selector
+      namespaceSelector:
+        matchNames:
+          - default
+          - production
+
+      # Profile endpoints
+      endpoints:
+        - port: pprof
+          interval: 60s
+          path: /debug/pprof/profile
+          profileType: cpu
+          duration: 30s  # profile duration in seconds
+
+          # Relabeling
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+
+        - port: pprof
+          interval: 300s
+          path: /debug/pprof/heap
+          profileType: heap
+
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+
+      # Which profile types to collect
+      profileTypes:
+        - cpu
+        - heap
+        - goroutine
+        - mutex
+        - block
+        - allocs
+
+    # ----------------
+    # Beyla (eBPF-based profiling - automatic instrumentation)
+    # ----------------
+    beyla:
+      enabled: true
+
+      # Target selection
+      selector:
+        matchLabels:
+          instrument: "true"
+
+      # Namespace selector
+      namespaceSelector:
+        matchNames:
+          - default
+
+      # What to profile
+      profileTypes:
+        - cpu
+        - memory
+        - network
+
+      # Beyla-specific configuration
+      config:
+        # Language detection
+        languages:
+          - go
+          - python
+          - java
+          - nodejs
+
+        # Sampling rate (Hz)
+        samplingRate: 100
+
+        # eBPF map size (KB)
+        mapSizeKb: 4096
+
+      # Relabeling
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - targetLabel: profiling_type
+          replacement: ebpf
+
+    # ----------------
+    # Annotation-based (pprof.io/scrape pattern)
+    # ----------------
+    annotations:
+      scrapeAnnotation: pprof.io/scrape
+      portAnnotation: pprof.io/port
+      pathAnnotation: pprof.io/path
+
+      # Filter
+      namespaceSelector:
+        matchNames:
+          - default
+
+      # Relabeling
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_annotation_pprof_io_scrape]
+          regex: "true"
+          action: keep
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+    # ----------------
+    # Static targets
+    # ----------------
+    static:
+      targets:
+        - "myapp.default.svc:6060"
+
+      profileTypes:
+        - cpu
+        - heap
+
+      # Labels
+      labels:
+        job: static-profiles
+
+      # Relabeling
+      relabelConfigs:
+        - targetLabel: environment
+          replacement: production
+
+  # ==========================================
+  # LOGS Collection Configuration
+  # ==========================================
+  logs:
+    # Discovery mode
+    discovery: pods  # pods | files | journald
+
+    # ----------------
+    # Pod logs (container stdout/stderr)
+    # ----------------
+    pods:
+      # Namespace selector
+      namespaceSelector:
+        matchNames:
+          - default
+          - production
+        # Or match by labels
+        matchLabels:
+          collect-logs: "true"
+
+      # Pod selector
+      selector:
+        matchLabels:
+          app: my-app
+
+      # Container filter (empty = all containers)
+      containers:
+        - app
+        - sidecar
+
+      # Exclude certain pods
+      excludeSelector:
+        matchLabels:
+          no-logs: "true"
+
+      # Relabeling (add/modify labels on log entries)
+      relabelConfigs:
+        # Add pod metadata as labels
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app]
+          targetLabel: app
+
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+
+        # Add custom labels
+        - targetLabel: cluster
+          replacement: prod-us-east
+
+        - targetLabel: environment
+          replacement: production
+
+      # Processing
+      processing:
+        # Multiline handling
+        multiline:
+          firstLineRegex: "^\\d{4}-\\d{2}-\\d{2}"
+
+        # Drop certain lines
+        drop:
+          - regex: ".*DEBUG.*"
+          - regex: ".*health check.*"
+
+        # Parse JSON logs
+        json:
+          enabled: true
+          timeKey: timestamp
+          levelKey: level
+          messageKey: message
+
+        # Extract fields using regex
+        regex:
+          expression: '^(?P<time>[^ ]+) (?P<level>[^ ]+) (?P<message>.*)$'
+
+    # ----------------
+    # File-based logs (host paths - for daemonset)
+    # ----------------
+    files:
+      paths:
+        - /var/log/pods/**/*.log
+        - /var/log/containers/*.log
+
+      include:
+        - "*.log"
+
+      exclude:
+        - "*-json.log"
+
+      # Relabeling
+      relabelConfigs:
+        - targetLabel: source
+          replacement: host
+        - targetLabel: cluster
+          replacement: prod-us-east
+
+    # ----------------
+    # Journald (systemd logs)
+    # ----------------
+    journald:
+      enabled: true
+
+      # Which units to collect
+      units:
+        - kubelet
+        - containerd
+        - docker
+
+      # Priority filter
+      priority: info  # emerg | alert | crit | err | warning | notice | info | debug
+
+      # Relabeling
+      relabelConfigs:
+        - targetLabel: source
+          replacement: journald
+        - targetLabel: cluster
+          replacement: prod-us-east
+
+status:
+  # Status of this scrape config
+  phase: ""  # Pending | Active | Failed
+
+  # Conditions
+  conditions:
+    - type: Applied
+      status: "False"
+      lastTransitionTime: ""
+      reason: ""
+      message: ""
+
+  # Statistics
+  targets:
+    discovered: 0
+    active: 0
+    failed: 0
+
+  # Last sync time
+  lastSyncTime: ""

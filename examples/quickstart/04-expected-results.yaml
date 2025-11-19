@@ -1,0 +1,364 @@
+# ==========================================
+# Expected Results After Demo
+# ==========================================
+# This file shows what the final state looks like
+# (This is for reference - don't apply this file)
+
+---
+# ==========================================
+# kubectl get storageprovider
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: managed-clickhouse
+  namespace: monitoring
+status:
+  state: ready
+  healthy: true
+  lastHealthCheck: "2024-01-15T10:30:00Z"
+  endpoint: "https://clickhouse-abc123.eastus.azure.com:8123"
+  capabilities:
+    - metrics
+    - logs
+    - traces
+  storageInfo:
+    version: "23.8"
+    totalSize: "100Gi"
+    usedSize: "2.3Gi"
+    retentionPeriod: "30d"
+  message: "ClickHouse cluster provisioned and ready"
+
+---
+# ==========================================
+# kubectl get alertingprovider
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: managed-grafana
+  namespace: monitoring
+status:
+  state: ready
+  healthy: true
+  lastHealthCheck: "2024-01-15T10:30:00Z"
+  endpoint: "https://grafana-abc123.eastus.azure.com"
+  capabilities:
+    - alerting
+    - dashboards
+    - notifications
+    - silences
+    - visualization
+  version: "10.2.0"
+  message: "Grafana instance provisioned with unified alerting enabled"
+
+---
+# ==========================================
+# kubectl get contactpoint
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: slack-team
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "contact-point-slack-123"
+  lastTested: "2024-01-15T10:30:00Z"
+  testResult: "Success"
+  message: ""
+
+---
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: pagerduty-oncall
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "contact-point-pd-456"
+  lastTested: "2024-01-15T10:30:00Z"
+  testResult: "Success"
+  message: ""
+
+---
+# ==========================================
+# kubectl get notificationpolicy
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: critical-sla
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "policy-789"
+  matchedAlerts: 3
+  lastUpdated: "2024-01-15T10:30:00Z"
+  message: "Policy active and routing alerts"
+
+---
+# ==========================================
+# kubectl get alertrule
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-error-rate
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "alert-rule-001"
+  lastEvaluated: "2024-01-15T10:30:00Z"
+  state: OK  # OK | Pending | Alerting | NoData | Error
+  message: "Alert rule active and evaluating"
+  history:
+    - timestamp: "2024-01-15T10:30:00Z"
+      state: OK
+      value: "2.3"
+    - timestamp: "2024-01-15T10:25:00Z"
+      state: OK
+      value: "1.8"
+
+---
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-latency
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "alert-rule-002"
+  lastEvaluated: "2024-01-15T10:30:00Z"
+  state: OK
+  message: "Alert rule active and evaluating"
+
+---
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: database-errors
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "alert-rule-003"
+  lastEvaluated: "2024-01-15T10:30:00Z"
+  state: OK
+  message: "Alert rule active and evaluating"
+
+---
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: pod-crashes
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "alert-rule-004"
+  lastEvaluated: "2024-01-15T10:30:00Z"
+  state: Alerting  # This one is currently firing!
+  message: "Alert is firing - 2 pods in crash loop"
+  history:
+    - timestamp: "2024-01-15T10:30:00Z"
+      state: Alerting
+      value: "2"
+    - timestamp: "2024-01-15T10:25:00Z"
+      state: Pending
+      value: "1"
+    - timestamp: "2024-01-15T10:20:00Z"
+      state: OK
+      value: "0"
+
+---
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-memory
+  namespace: monitoring
+status:
+  phase: Active
+  grafanaUID: "alert-rule-005"
+  lastEvaluated: "2024-01-15T10:30:00Z"
+  state: OK
+  message: "Alert rule active and evaluating"
+
+---
+# ==========================================
+# What User Sees in Terminal
+# ==========================================
+
+# $ kubectl get storageprovider,alertingprovider,contactpoint,notificationpolicy,alertrule
+#
+# NAME                                                    TYPE         MANAGED   STATE   ENDPOINT
+# storageprovider.monitoring.azure.com/managed-clickhouse      clickhouse   true      ready   https://clickhouse-abc123.eastus.azure.com:8123
+#
+# NAME                                                  TYPE     STATE   ENDPOINT
+# alertingprovider.monitoring.azure.com/managed-grafana       grafana  ready   https://grafana-abc123.eastus.azure.com
+#
+# NAME                                                TYPE        STATE
+# contactpoint.monitoring.azure.com/slack-team              slack       active
+# contactpoint.monitoring.azure.com/pagerduty-oncall        pagerduty   active
+#
+# NAME                                                       RECEIVERS   STATE
+# notificationpolicy.monitoring.azure.com/critical-sla             2           active
+#
+# NAME                                              SEVERITY   STATE      LAST-EVAL
+# alertrule.monitoring.azure.com/high-error-rate          critical   ok         2024-01-15T10:30:00Z
+# alertrule.monitoring.azure.com/high-latency             warning    ok         2024-01-15T10:30:00Z
+# alertrule.monitoring.azure.com/database-errors          critical   ok         2024-01-15T10:30:00Z
+# alertrule.monitoring.azure.com/pod-crashes              critical   alerting   2024-01-15T10:30:00Z
+# alertrule.monitoring.azure.com/high-memory              warning    ok         2024-01-15T10:30:00Z
+
+---
+# ==========================================
+# What User Sees in Grafana UI
+# ==========================================
+
+# Navigate to: https://grafana-abc123.eastus.azure.com
+# Login with auto-generated credentials (stored in secret)
+#
+# ✓ Alerting > Alert rules
+#   - 5 alert rules visible
+#   - All in "OK" state except "pod-crashes" (Alerting)
+#   - Click any rule to see query, condition, evaluation history
+#
+# ✓ Alerting > Contact points
+#   - slack-team (Slack, #production-alerts)
+#   - pagerduty-oncall (PagerDuty, critical severity)
+#
+# ✓ Alerting > Notification policies
+#   - Tree view showing routing logic
+#   - Default route → Slack
+#   - Critical override → Slack + PagerDuty
+#   - Warning override → Slack only
+#
+# ✓ Alerting > Silences
+#   - (empty - no silences configured)
+#
+# ✓ Dashboards
+#   - 11 pre-configured dashboards showing data from ClickHouse
+#   - Query Builder, Metrics Explorer, Logs Explorer, etc.
+#   - All connected to managed-clickhouse datasource automatically
+#
+# ✓ Datasources
+#   - ClickHouse (auto-configured to managed-clickhouse endpoint)
+#   - Pyroscope (if profiles enabled)
+
+---
+# ==========================================
+# What User Receives in Slack
+# ==========================================
+
+# When "pod-crashes" alert fires:
+#
+# [10:30 AM] Azure OTel Platform
+# 🔥 FIRING - Pods are crash looping
+#
+# Alert: pod-crashes
+# Service: payment-service
+# Severity: critical
+# Status: firing
+#
+# One or more pods are in a crash loop (>3 restarts).
+#
+# Common causes:
+# - Application startup failures
+# - OOMKilled (out of memory)
+# - Missing dependencies/config
+# - Liveness probe failures
+#
+# View Dashboard | Runbook
+
+---
+# ==========================================
+# What Gets Created in Backend (Grafana)
+# ==========================================
+
+# In Grafana API (invisible to user):
+#
+# POST /api/v1/provisioning/alert-rules
+# {
+#   "title": "High Error Rate",
+#   "condition": "C",
+#   "data": [
+#     {
+#       "refId": "A",
+#       "queryType": "",
+#       "datasourceUid": "clickhouse-abc123",
+#       "model": {
+#         "rawSql": "SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces..."
+#       }
+#     },
+#     {
+#       "refId": "B",
+#       "queryType": "reduce",
+#       "expression": "A"
+#     },
+#     {
+#       "refId": "C",
+#       "queryType": "threshold",
+#       "expression": "B",
+#       "conditions": [{
+#         "evaluator": {"type": "gt", "params": [5.0]}
+#       }]
+#     }
+#   ],
+#   "for": "5m",
+#   "annotations": {...},
+#   "labels": {...}
+# }
+#
+# Response: { "uid": "alert-rule-001" }
+#
+# Platform stores UID in AlertRule.status.grafanaUID
+# Platform polls Grafana for evaluation status
+# Platform updates AlertRule.status.state accordingly
+
+---
+# ==========================================
+# Summary: What Platform Did Automatically
+# ==========================================
+
+# From 3 YAML files (total ~150 lines of user config):
+#
+# ✅ Provisioned ClickHouse cluster
+#    - Created OTEL schema (metrics, logs, traces tables)
+#    - Configured retention policies
+#    - Setup authentication
+#
+# ✅ Provisioned Grafana instance
+#    - Enabled unified alerting
+#    - Created service account + API key
+#    - Configured datasource to ClickHouse
+#    - Created alert folder structure
+#
+# ✅ Deployed collectors
+#    - Alloy DaemonSet on all nodes
+#    - OTLP receivers listening
+#    - Processors configured (batch, memory_limiter)
+#    - Exporters sending to ClickHouse
+#
+# ✅ Created 2 contact points in Grafana
+#    - Securely passed webhook URLs from K8s secrets
+#    - Configured message templates
+#
+# ✅ Created notification policy tree in Grafana
+#    - Default routing
+#    - Severity-based overrides
+#    - Repeat intervals configured
+#
+# ✅ Created 5 alert rules in Grafana
+#    - Translated queries to Grafana format
+#    - Setup evaluation schedules
+#    - Connected to datasources
+#    - Linked to notification policies
+#
+# ✅ Setup monitoring for all components
+#    - Health checks every 5 minutes
+#    - Status reported in CRD status fields
+#    - Automatic retry on failures
+#
+# All from simple, declarative Kubernetes CRDs!
+# No manual Grafana UI configuration!
+# No manual ClickHouse setup!
+# No collector yaml files!

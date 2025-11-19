@@ -1,0 +1,105 @@
+---
+# Simple Python Trace Generator
+# Sends test traces to Alloy StatefulSet via OTLP
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trace-generator
+  namespace: demo
+data:
+  generator.py: |
+    import time
+    import random
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.resources import Resource
+
+    # Configure resource
+    resource = Resource(attributes={
+        "service.name": "trace-generator",
+        "service.version": "1.0.0",
+        "deployment.environment": "demo"
+    })
+
+    # Set up tracer
+    provider = TracerProvider(resource=resource)
+    otlp_exporter = OTLPSpanExporter(
+        endpoint="alloy-statefulset.monitoring.svc.cluster.local:4317",
+        insecure=True
+    )
+    provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
+    trace.set_tracer_provider(provider)
+
+    tracer = trace.get_tracer(__name__)
+
+    print("Starting trace generator...")
+    print(f"Sending traces to alloy-statefulset.monitoring.svc.cluster.local:4317")
+
+    while True:
+        # Simulate a request with multiple spans
+        with tracer.start_as_current_span("http_request") as parent:
+            parent.set_attribute("http.method", random.choice(["GET", "POST", "PUT"]))
+            parent.set_attribute("http.url", f"/api/v1/{random.choice(['users', 'orders', 'products'])}")
+            parent.set_attribute("http.status_code", random.choice([200, 200, 200, 201, 400, 500]))
+
+            # Simulate database call
+            with tracer.start_as_current_span("db_query") as db_span:
+                db_span.set_attribute("db.system", "postgresql")
+                db_span.set_attribute("db.statement", "SELECT * FROM users WHERE id = ?")
+                time.sleep(random.uniform(0.01, 0.05))
+
+            # Simulate cache check
+            with tracer.start_as_current_span("cache_get") as cache_span:
+                cache_span.set_attribute("cache.system", "redis")
+                cache_span.set_attribute("cache.hit", random.choice([True, False]))
+                time.sleep(random.uniform(0.001, 0.01))
+
+            time.sleep(random.uniform(0.05, 0.15))
+
+        print(f"Sent trace at {time.strftime('%H:%M:%S')}")
+        time.sleep(random.uniform(1, 3))
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trace-generator
+  namespace: demo
+  labels:
+    app: trace-generator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trace-generator
+  template:
+    metadata:
+      labels:
+        app: trace-generator
+    spec:
+      containers:
+        - name: generator
+          image: python:3.11-slim
+          command: ["/bin/sh"]
+          args:
+            - -c
+            - |
+              pip install --no-cache-dir opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp-proto-grpc
+              python /app/generator.py
+          volumeMounts:
+            - name: app
+              mountPath: /app
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: app
+          configMap:
+            name: trace-generator

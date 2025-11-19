@@ -1,0 +1,371 @@
+# ContactPoint CRD - Defines notification channels
+# Part of the Azure OTel monitoring platform
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: slack-payments-team
+  namespace: monitoring
+spec:
+  # ==========================================
+  # Contact Point Type
+  # ==========================================
+  # Type: slack | pagerduty | email | webhook | teams | discord | opsgenie
+  type: slack
+
+  # ==========================================
+  # Slack Configuration
+  # ==========================================
+  slack:
+    # Webhook URL (from Kubernetes secret)
+    webhookURLSecret:
+      name: slack-webhooks
+      key: payments-team
+
+    # OR OAuth token approach
+    # tokenSecret:
+    #   name: slack-tokens
+    #   key: bot-token
+
+    # Channel to post to
+    channel: "#payments-alerts"
+
+    # Bot username
+    username: "Azure OTel Alerts"
+
+    # Icon emoji
+    iconEmoji: ":warning:"
+
+    # Message template (uses Go templates)
+    title: |
+      {{ .Status | toUpper }}{{ if eq .Status "firing" }}:fire:{{ end }} - {{ .CommonAnnotations.summary }}
+
+    text: |
+      *Alert:* {{ .GroupLabels.alertname }}
+      *Service:* {{ .GroupLabels.service }}
+      *Severity:* {{ .CommonLabels.severity }}
+      *Status:* {{ .Status }}
+
+      {{ .CommonAnnotations.description }}
+
+      {{ if .CommonAnnotations.runbook }}*Runbook:* <{{ .CommonAnnotations.runbook }}|View>{{ end }}
+      {{ if .CommonAnnotations.dashboard }}*Dashboard:* <{{ .CommonAnnotations.dashboard }}|View>{{ end }}
+
+      {{ if .CommonAnnotations.links }}
+      *Quick Links:*
+      {{ if .CommonAnnotations.links.logs }}• <{{ .CommonAnnotations.links.logs }}|View Logs>{{ end }}
+      {{ if .CommonAnnotations.links.traces }}• <{{ .CommonAnnotations.links.traces }}|View Traces>{{ end }}
+      {{ if .CommonAnnotations.links.profiles }}• <{{ .CommonAnnotations.links.profiles }}|View Profiles>{{ end }}
+      {{ end }}
+
+    # Mention users/groups
+    mentionChannel: "here"  # here | channel | empty
+    mentionUsers: []
+    mentionGroups: []
+
+---
+# ==========================================
+# PagerDuty Contact Point
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: pagerduty-payments
+  namespace: monitoring
+spec:
+  type: pagerduty
+
+  pagerduty:
+    # Integration key (from secret)
+    integrationKeySecret:
+      name: pagerduty-keys
+      key: payments-integration-key
+
+    # Severity mapping
+    severity: critical  # critical | error | warning | info
+
+    # Service details
+    class: "Payment Service"
+    component: "payment-service"
+    group: "Payments Team"
+
+    # Auto-resolve when alert stops firing
+    autoResolve: true
+
+    # Custom summary
+    summary: "{{ .CommonAnnotations.summary }}"
+
+    # Details (custom fields)
+    details:
+      firing: "{{ len .Alerts.Firing }}"
+      resolved: "{{ len .Alerts.Resolved }}"
+      service: "{{ .GroupLabels.service }}"
+      runbook: "{{ .CommonAnnotations.runbook }}"
+
+---
+# ==========================================
+# Email Contact Point
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: email-sre-team
+  namespace: monitoring
+spec:
+  type: email
+
+  email:
+    # Recipients
+    to:
+      - sre-team@company.com
+      - oncall@company.com
+
+    # Sender
+    from: "azure-otel-alerts@company.com"
+
+    # SMTP configuration (from secret)
+    smtpSecret:
+      name: smtp-config
+      # Expected keys: host, port, username, password, skip_verify
+
+    # Subject template
+    subject: "[{{ .Status | toUpper }}] {{ .CommonAnnotations.summary }}"
+
+    # Body template (HTML supported)
+    bodyTemplate: |
+      <h2>{{ .CommonAnnotations.summary }}</h2>
+
+      <p><strong>Status:</strong> {{ .Status }}</p>
+      <p><strong>Service:</strong> {{ .GroupLabels.service }}</p>
+      <p><strong>Severity:</strong> {{ .CommonLabels.severity }}</p>
+      <p><strong>Time:</strong> {{ .StartsAt }}</p>
+
+      <h3>Description</h3>
+      <p>{{ .CommonAnnotations.description }}</p>
+
+      <h3>Links</h3>
+      <ul>
+        {{ if .CommonAnnotations.dashboard }}<li><a href="{{ .CommonAnnotations.dashboard }}">View Dashboard</a></li>{{ end }}
+        {{ if .CommonAnnotations.runbook }}<li><a href="{{ .CommonAnnotations.runbook }}">View Runbook</a></li>{{ end }}
+        {{ if .CommonAnnotations.links.logs }}<li><a href="{{ .CommonAnnotations.links.logs }}">View Logs</a></li>{{ end }}
+      </ul>
+
+      <h3>Firing Alerts ({{ len .Alerts.Firing }})</h3>
+      <ul>
+      {{ range .Alerts.Firing }}
+        <li>{{ .Labels.alertname }}: {{ .Annotations.summary }}</li>
+      {{ end }}
+      </ul>
+
+---
+# ==========================================
+# Webhook Contact Point
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: webhook-custom-system
+  namespace: monitoring
+spec:
+  type: webhook
+
+  webhook:
+    # Webhook URL
+    url: "https://api.company.com/alerts/webhook"
+
+    # HTTP method
+    httpMethod: POST  # POST | PUT | PATCH
+
+    # Authentication
+    authSecret:
+      name: webhook-auth
+      key: bearer-token
+    # OR basic auth
+    # basicAuthSecret:
+    #   name: webhook-auth
+    #   username: username-key
+    #   password: password-key
+
+    # Custom headers
+    headers:
+      Content-Type: "application/json"
+      X-Custom-Header: "azure-otel"
+
+    # Body template (JSON)
+    bodyTemplate: |
+      {
+        "status": "{{ .Status }}",
+        "alert": "{{ .CommonAnnotations.summary }}",
+        "severity": "{{ .CommonLabels.severity }}",
+        "service": "{{ .GroupLabels.service }}",
+        "timestamp": "{{ .StartsAt }}",
+        "annotations": {{ .CommonAnnotations | toJson }},
+        "labels": {{ .CommonLabels | toJson }},
+        "alerts": {
+          "firing": {{ len .Alerts.Firing }},
+          "resolved": {{ len .Alerts.Resolved }}
+        }
+      }
+
+    # Max alerts per notification
+    maxAlerts: 100
+
+    # Title (optional, for some webhook types)
+    title: "{{ .CommonAnnotations.summary }}"
+
+---
+# ==========================================
+# Microsoft Teams Contact Point
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: teams-platform-team
+  namespace: monitoring
+spec:
+  type: teams
+
+  teams:
+    # Webhook URL (from secret)
+    webhookURLSecret:
+      name: teams-webhooks
+      key: platform-team
+
+    # Title
+    title: "{{ .Status | toUpper }} - {{ .CommonAnnotations.summary }}"
+
+    # Summary
+    summary: "{{ .CommonAnnotations.summary }}"
+
+    # Sections (Adaptive Card format)
+    sections:
+      - activityTitle: "Alert Details"
+        activitySubtitle: "{{ .CommonLabels.severity }} severity"
+        facts:
+          - name: "Alert"
+            value: "{{ .GroupLabels.alertname }}"
+          - name: "Service"
+            value: "{{ .GroupLabels.service }}"
+          - name: "Status"
+            value: "{{ .Status }}"
+          - name: "Time"
+            value: "{{ .StartsAt }}"
+
+      - activityTitle: "Description"
+        text: "{{ .CommonAnnotations.description }}"
+
+    # Action buttons
+    potentialActions:
+      - type: "OpenUri"
+        name: "View Dashboard"
+        targets:
+          - os: "default"
+            uri: "{{ .CommonAnnotations.dashboard }}"
+
+      - type: "OpenUri"
+        name: "View Runbook"
+        targets:
+          - os: "default"
+            uri: "{{ .CommonAnnotations.runbook }}"
+
+---
+# ==========================================
+# Opsgenie Contact Point
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: opsgenie-oncall
+  namespace: monitoring
+spec:
+  type: opsgenie
+
+  opsgenie:
+    # API key (from secret)
+    apiKeySecret:
+      name: opsgenie-keys
+      key: api-key
+
+    # API URL (optional, defaults to US)
+    apiURL: "https://api.opsgenie.com"
+
+    # Message
+    message: "{{ .CommonAnnotations.summary }}"
+
+    # Description
+    description: "{{ .CommonAnnotations.description }}"
+
+    # Auto-close when resolved
+    autoClose: true
+
+    # Override priority
+    overridePriority: true
+
+    # Send tags as tags (not aliases)
+    sendTagsAs: "tags"  # tags | both | none
+
+    # Responders
+    responders:
+      - type: "team"
+        name: "Platform Team"
+      - type: "user"
+        username: "oncall@company.com"
+
+---
+# ==========================================
+# Discord Contact Point
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: discord-dev-team
+  namespace: monitoring
+spec:
+  type: discord
+
+  discord:
+    # Webhook URL (from secret)
+    webhookURLSecret:
+      name: discord-webhooks
+      key: dev-team
+
+    # Message template
+    message: |
+      **{{ .Status | toUpper }}** - {{ .CommonAnnotations.summary }}
+
+      **Service:** {{ .GroupLabels.service }}
+      **Severity:** {{ .CommonLabels.severity }}
+
+      {{ .CommonAnnotations.description }}
+
+    # Avatar URL
+    avatarURL: "https://example.com/bot-avatar.png"
+
+    # Use title
+    useDiscordUsername: false
+
+  # ==========================================
+  # Provider Configuration
+  # ==========================================
+  # Optional: specify which alerting provider to use for this contact point
+  # If not specified, uses the default provider in the namespace
+  alertingProviderRef:
+    name: grafana  # Name of AlertingProvider CRD (e.g., grafana, alertmanager)
+
+# ==========================================
+# Status (populated by controller)
+# ==========================================
+status:
+  phase: Active  # Pending | Active | Failed
+
+  # UID in Grafana
+  grafanaUID: "contact-point-123"
+
+  # Last test time
+  lastTested: "2024-01-15T10:00:00Z"
+
+  # Test result
+  testResult: "Success"
+
+  # Error message if failed
+  message: ""

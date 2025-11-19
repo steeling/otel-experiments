@@ -1,0 +1,189 @@
+# Pyroscope Scrape Configuration
+# Auto-discover and scrape pprof endpoints from Go applications
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pyroscope-config
+  namespace: monitoring
+data:
+  pyroscope.yaml: |
+    # Pyroscope Server Configuration
+
+    # Scrape configs - pull profiles from targets
+    scrape-configs:
+      # Scrape pprof endpoints from Kubernetes pods
+      - job-name: kubernetes-pods
+        enabled-profiles:
+          - cpu
+          - mem
+          - goroutines
+          - mutex
+          - block
+
+        kubernetes-sd-configs:
+          - role: pod
+            namespaces:
+              names:
+                - default
+                - monitoring
+                - demo
+
+        # Relabeling to find pprof endpoints
+        relabel-configs:
+          # Only scrape pods with annotation
+          - source-labels: [__meta_kubernetes_pod_annotation_pyroscope_io_scrape]
+            action: keep
+            regex: true
+
+          # Get pprof port from annotation or default to 6060
+          - source-labels: [__meta_kubernetes_pod_annotation_pyroscope_io_port]
+            action: replace
+            target-label: __scrape_port__
+            regex: (.+)
+            replacement: $1
+          - source-labels: [__scrape_port__]
+            action: replace
+            target-label: __scrape_port__
+            regex: ^$
+            replacement: "6060"
+
+          # Build the scrape URL
+          - source-labels: [__meta_kubernetes_pod_ip, __scrape_port__]
+            action: replace
+            target-label: __address__
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+
+          # Service name from pod name or annotation
+          - source-labels: [__meta_kubernetes_pod_annotation_pyroscope_io_application_name]
+            action: replace
+            target-label: service_name
+            regex: (.+)
+          - source-labels: [__meta_kubernetes_pod_label_app]
+            action: replace
+            target-label: service_name
+            regex: ^$
+
+          # Add namespace label
+          - source-labels: [__meta_kubernetes_namespace]
+            target-label: namespace
+
+          # Add pod name
+          - source-labels: [__meta_kubernetes_pod_name]
+            target-label: pod
+
+          # Add node name
+          - source-labels: [__meta_kubernetes_pod_node_name]
+            target-label: node
+
+      # Scrape demo-app specifically
+      - job-name: demo-app
+        enabled-profiles: [cpu, mem, goroutines]
+        static-configs:
+          - targets:
+              - 'demo-app.default.svc:6060'
+            labels:
+              service_name: 'demo-app'
+              environment: 'demo'
+        relabel-configs:
+          - source-labels: [__address__]
+            target-label: __param_target
+          - source-labels: [__param_target]
+            target-label: instance
+          - target-label: __address__
+            replacement: '__param_target__'
+
+      # Scrape trace-generator
+      - job-name: trace-generator
+        enabled-profiles: [cpu, mem]
+        static-configs:
+          - targets:
+              - 'trace-generator.default.svc:6060'
+            labels:
+              service_name: 'trace-generator'
+              environment: 'demo'
+
+    # Storage settings
+    storage:
+      path: /data
+
+    # Server settings
+    server:
+      http-listen-port: 4040
+
+---
+# Update Pyroscope StatefulSet to use config
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pyroscope
+  namespace: monitoring
+spec:
+  serviceName: pyroscope
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pyroscope
+  template:
+    metadata:
+      labels:
+        app: pyroscope
+    spec:
+      containers:
+      - name: pyroscope
+        image: grafana/pyroscope:latest
+        args:
+          - "server"
+          - "--config=/etc/pyroscope/pyroscope.yaml"
+        ports:
+        - containerPort: 4040
+          name: http
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: config
+          mountPath: /etc/pyroscope
+        env:
+        - name: PYROSCOPE_LOG_LEVEL
+          value: "info"
+        resources:
+          requests:
+            memory: 512Mi
+            cpu: 500m
+          limits:
+            memory: 2Gi
+            cpu: 2
+      volumes:
+      - name: config
+        configMap:
+          name: pyroscope-config
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 10Gi
+
+---
+# Example: Annotate demo-app to be scraped
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-app-pprof
+  namespace: default
+  annotations:
+    pyroscope.io/scrape: "true"
+    pyroscope.io/port: "6060"
+    pyroscope.io/application-name: "demo-app"
+spec:
+  selector:
+    app: demo-app
+  ports:
+  - name: pprof
+    port: 6060
+    targetPort: 6060
+  type: ClusterIP

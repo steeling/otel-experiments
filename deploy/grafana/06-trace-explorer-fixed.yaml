@@ -1,0 +1,205 @@
+# Trace Explorer Dashboard - Fixed for Grafana time series requirements
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-trace-explorer
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "true"
+data:
+  trace-explorer.json: |
+    {
+      "title": "Trace Explorer",
+      "uid": "azure-otel-trace-explorer",
+      "tags": ["azure-otel", "traces", "spans"],
+      "timezone": "browser",
+      "schemaVersion": 16,
+      "refresh": "30s",
+      "time": {
+        "from": "now-1h",
+        "to": "now"
+      },
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "type": "query",
+            "datasource": "ClickHouse",
+            "query": "SELECT DISTINCT ServiceName FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 24 HOUR ORDER BY ServiceName",
+            "refresh": 2,
+            "multi": true,
+            "includeAll": true,
+            "allValue": ""
+          },
+          {
+            "name": "trace_id",
+            "type": "textbox",
+            "label": "Trace ID",
+            "description": "Paste a trace ID to explore its spans"
+          }
+        ]
+      },
+      "panels": [
+        {
+          "title": "Recent Traces",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 0, "w": 24, "h": 10},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "refId": "A",
+            "rawSql": "SELECT Timestamp, TraceId, ServiceName, SpanName, Duration/1000000 as DurationMs, StatusCode FROM otel.otel_traces WHERE ServiceName IN (${service:singlequote}) AND ParentSpanId = '' AND Timestamp >= $__fromTime AND Timestamp <= $__toTime ORDER BY Timestamp ASC",
+            "format": "table"
+          }],
+          "options": {
+            "showHeader": true,
+            "sortBy": [{"displayName": "Timestamp", "desc": true}]
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "left",
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "TraceId"},
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 280
+                  },
+                  {
+                    "id": "links",
+                    "value": [{
+                      "title": "Explore Trace",
+                      "url": "/d/azure-otel-trace-explorer?var-trace_id=${__value.text}&${__url_time_range}"
+                    }]
+                  }
+                ]
+              },
+              {
+                "matcher": {"id": "byName", "options": "DurationMs"},
+                "properties": [{
+                  "id": "unit",
+                  "value": "ms"
+                }]
+              }
+            ]
+          }
+        },
+        {
+          "title": "Trace Timeline (Span Waterfall)",
+          "type": "table",
+          "gridPos": {"x": 0, "y": 10, "w": 24, "h": 12},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "refId": "A",
+            "rawSql": "SELECT Timestamp, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, Duration/1000000 as DurationMs, StatusCode FROM otel.otel_traces WHERE TraceId = '${trace_id}' ORDER BY Timestamp ASC",
+            "format": "table"
+          }],
+          "options": {
+            "showHeader": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "left"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "DurationMs"},
+                "properties": [
+                  {"id": "unit", "value": "ms"},
+                  {"id": "custom.displayMode", "value": "color-background"},
+                  {"id": "color", "value": {"mode": "continuous-GrYlRd"}}
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "title": "Request Rate by Service",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 22, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "refId": "A",
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, ServiceName, count() as requests FROM otel.otel_traces WHERE ServiceName IN (${service:singlequote}) AND ParentSpanId = '' AND Timestamp >= $__fromTime AND Timestamp <= $__toTime GROUP BY time, ServiceName ORDER BY time ASC",
+            "format": "time_series"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "spanNulls": true
+              },
+              "unit": "reqps"
+            }
+          }
+        },
+        {
+          "title": "P95 Latency by Service",
+          "type": "timeseries",
+          "gridPos": {"x": 12, "y": 22, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "refId": "A",
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, ServiceName, quantile(0.95)(Duration)/1000000 as p95_ms FROM otel.otel_traces WHERE ServiceName IN (${service:singlequote}) AND ParentSpanId = '' AND Timestamp >= $__fromTime AND Timestamp <= $__toTime GROUP BY time, ServiceName ORDER BY time ASC",
+            "format": "time_series"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth"
+              },
+              "unit": "ms"
+            }
+          }
+        },
+        {
+          "title": "Error Rate",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 30, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "refId": "A",
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, ServiceName, countIf(StatusCode='STATUS_CODE_ERROR')*100.0/count() as error_rate FROM otel.otel_traces WHERE ServiceName IN (${service:singlequote}) AND ParentSpanId = '' AND Timestamp >= $__fromTime AND Timestamp <= $__toTime GROUP BY time, ServiceName ORDER BY time ASC",
+            "format": "time_series"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10
+              },
+              "unit": "percent",
+              "color": {"mode": "palette-classic"}
+            }
+          }
+        },
+        {
+          "title": "Span Count per Trace",
+          "type": "timeseries",
+          "gridPos": {"x": 12, "y": 30, "w": 12, "h": 8},
+          "datasource": "ClickHouse",
+          "targets": [{
+            "refId": "A",
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, ServiceName, avg(span_count) as avg_spans FROM (SELECT TraceId, ServiceName, any(Timestamp) as Timestamp, count() as span_count FROM otel.otel_traces WHERE ServiceName IN (${service:singlequote}) AND Timestamp >= $__fromTime AND Timestamp <= $__toTime GROUP BY TraceId, ServiceName) GROUP BY time, ServiceName ORDER BY time ASC",
+            "format": "time_series"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line"
+              },
+              "unit": "short"
+            }
+          }
+        }
+      ]
+    }

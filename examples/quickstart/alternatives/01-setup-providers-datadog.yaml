@@ -1,0 +1,101 @@
+# ==========================================
+# Alternative: Bring Your Own Datadog
+# ==========================================
+# Use your existing Datadog account instead of managed ClickHouse
+
+---
+# Secret: Datadog API credentials
+apiVersion: v1
+kind: Secret
+metadata:
+  name: datadog-credentials
+  namespace: monitoring
+type: Opaque
+stringData:
+  api-key: "YOUR_DATADOG_API_KEY"
+  app-key: "YOUR_DATADOG_APP_KEY"
+
+---
+# Storage Provider: Your Datadog account
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: my-datadog
+  namespace: monitoring
+spec:
+  # What type of storage
+  type: datadog
+
+  # Mark as default
+  default: true
+
+  # BYO Datadog (NOT managed by platform)
+  endpoint: https://api.datadoghq.com
+
+  authentication:
+    type: token
+    tokenSecret:
+      name: datadog-credentials
+      key: api-key
+
+  # Datadog-specific settings
+  settings:
+    site: datadoghq.com
+    appKeySecret:
+      name: datadog-credentials
+      key: app-key
+
+  # What signals Datadog handles
+  signals:
+    - metrics
+    - logs
+    - traces
+    - profiles
+
+---
+# Alerting Provider: Datadog Monitors
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: datadog-alerts
+  namespace: monitoring
+spec:
+  type: datadog
+
+  default: true
+
+  endpoint: https://api.datadoghq.com
+
+  authentication:
+    type: token
+    tokenSecret:
+      name: datadog-credentials
+      key: api-key
+
+  settings:
+    site: datadoghq.com
+
+---
+# THAT'S IT!
+# Platform now:
+# ✓ Configures collectors to send to Datadog
+# ✓ Translates AlertRules to Datadog Monitors
+# ✓ Translates ContactPoints to Datadog notification channels
+# ✓ Creates alerts in your Datadog account
+
+# The SAME alert YAMLs (02-configure-alerting.yaml, 03-create-alerts.yaml)
+# work with Datadog - no changes needed!
+
+# Platform automatically translates:
+# - ClickHouse queries → Datadog queries
+# - Grafana alert rules → Datadog monitors
+# - Contact points → Datadog notification channels
+
+# Check status:
+# kubectl get storageprovider my-datadog
+# kubectl get alertingprovider datadog-alerts
+
+# View in Datadog:
+# - Navigate to Monitors in Datadog UI
+# - See your alerts created automatically
+# - View traces, logs, metrics in Datadog dashboards

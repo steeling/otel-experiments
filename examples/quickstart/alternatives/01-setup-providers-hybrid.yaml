@@ -1,0 +1,65 @@
+# ==========================================
+# Alternative: Hybrid Setup
+# ==========================================
+# Managed storage + Your existing Alertmanager
+
+---
+# Storage Provider: Azure-managed ClickHouse
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: managed-clickhouse
+  namespace: monitoring
+spec:
+  type: clickhouse
+  default: true
+
+  # Azure manages this
+  managed:
+    enabled: true
+    tier: premium        # Higher tier for better performance
+    region: eastus
+    retention: 90d       # Longer retention
+    highAvailability: true  # HA deployment
+
+  database:
+    name: otel
+
+  signals:
+    - metrics
+    - logs
+    - traces
+
+---
+# Alerting Provider: Your existing Alertmanager
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: my-alertmanager
+  namespace: monitoring
+spec:
+  type: alertmanager
+  default: true
+
+  # Your existing Alertmanager instance
+  endpoint: https://alertmanager.mycompany.internal:9093
+
+  authentication:
+    type: none  # In-cluster, no auth needed
+
+---
+# Use Case: You want managed storage (no ops burden)
+#           but you already have Alertmanager configured
+#           with your team's notification channels
+
+# Benefits:
+# ✅ No need to run ClickHouse yourself
+# ✅ Keep your existing alerting setup
+# ✅ Azure handles storage scaling, backups, HA
+# ✅ You control alert routing in Alertmanager
+
+# Platform automatically:
+# ✓ Provisions ClickHouse for you
+# ✓ Sends data to your Alertmanager
+# ✓ Translates AlertRules to Alertmanager format
+# ✓ Creates receivers/routes in your Alertmanager config

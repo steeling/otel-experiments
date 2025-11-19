@@ -1,0 +1,430 @@
+---
+# Grafana Dashboards ConfigMap
+# Contains all dashboards for metrics, logs, traces, and profiles
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: monitoring
+data:
+  overview.json: |
+    {
+      "title": "Azure OTel - Overview",
+      "uid": "azure-otel-overview",
+      "tags": ["azure-otel", "overview"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Metrics - Request Rate",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, sum(Value) as value FROM otel.otel_metrics_sum WHERE MetricName = 'http_requests_total' AND time >= now() - INTERVAL 1 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"drawStyle": "line", "fillOpacity": 10},
+              "unit": "reqps"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "title": "Metrics - Error Rate",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, countIf(Attributes['status'] = '500') * 100.0 / count() as error_rate FROM otel.otel_metrics_sum WHERE MetricName = 'http_requests_total' AND time >= now() - INTERVAL 1 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "custom": {"fillOpacity": 20},
+              "unit": "percent",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 1, "color": "yellow"},
+                  {"value": 5, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "Logs - Error Count",
+          "type": "stat",
+          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT count() as value FROM otel.otel_logs WHERE SeverityText IN ('ERROR', 'FATAL') AND Timestamp >= now() - INTERVAL 1 HOUR",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 10, "color": "yellow"},
+                  {"value": 100, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 4,
+          "title": "Logs - Total Volume",
+          "type": "stat",
+          "gridPos": {"h": 4, "w": 6, "x": 6, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT count() as value FROM otel.otel_logs WHERE Timestamp >= now() - INTERVAL 1 HOUR",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "unit": "short"
+            }
+          }
+        },
+        {
+          "id": 5,
+          "title": "Traces - Total Spans",
+          "type": "stat",
+          "gridPos": {"h": 4, "w": 6, "x": 12, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT count() as value FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "unit": "short"
+            }
+          }
+        },
+        {
+          "id": 6,
+          "title": "Traces - Avg Latency",
+          "type": "stat",
+          "gridPos": {"h": 4, "w": 6, "x": 18, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT avg(Duration) / 1000000 as value FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR AND ParentSpanId = ''",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "unit": "ms",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 500, "color": "yellow"},
+                  {"value": 1000, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 7,
+          "title": "Recent Error Logs",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, ResourceAttributes['service.name'] as service, SeverityText, Body FROM otel.otel_logs WHERE SeverityText IN ('ERROR', 'FATAL') AND Timestamp >= now() - INTERVAL 1 HOUR ORDER BY Timestamp DESC LIMIT 20",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "excludeByName": {},
+              "indexByName": {},
+              "renameByName": {
+                "Timestamp": "Time",
+                "service": "Service",
+                "SeverityText": "Level",
+                "Body": "Message"
+              }
+            }
+          }]
+        },
+        {
+          "id": 8,
+          "title": "Slow Traces (p95)",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT SpanName, quantile(0.95)(Duration) / 1000000 as p95_ms, count() as count FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR GROUP BY SpanName ORDER BY p95_ms DESC LIMIT 10",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "SpanName": "Operation",
+                "p95_ms": "P95 Latency (ms)",
+                "count": "Count"
+              }
+            }
+          }]
+        },
+        {
+          "id": 9,
+          "title": "CPU Profile (Top Functions)",
+          "type": "flamegraph",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 20},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "queryType": "profile",
+            "labelSelector": "{}"
+          }]
+        }
+      ]
+    }
+
+  metrics.json: |
+    {
+      "title": "Azure OTel - Metrics",
+      "uid": "azure-otel-metrics",
+      "tags": ["azure-otel", "metrics"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "HTTP Request Rate (by endpoint)",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, Attributes['endpoint'] as endpoint, sum(Value) as value FROM otel.otel_metrics_sum WHERE MetricName = 'http_requests_total' AND time >= now() - INTERVAL 6 HOUR GROUP BY time, endpoint ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 2},
+              "unit": "reqps"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "title": "HTTP Request Duration (p50, p95, p99)",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, quantile(0.50)(Value) as p50, quantile(0.95)(Value) as p95, quantile(0.99)(Value) as p99 FROM otel.otel_metrics_histogram WHERE MetricName = 'http_request_duration_seconds' AND time >= now() - INTERVAL 6 HOUR GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 0, "lineWidth": 2},
+              "unit": "s"
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "Container CPU Usage",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, ResourceAttributes['k8s.pod.name'] as pod, avg(Value) as value FROM otel.otel_metrics_gauge WHERE MetricName LIKE 'container_cpu%' AND time >= now() - INTERVAL 6 HOUR GROUP BY time, pod ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "percent"
+            }
+          }
+        },
+        {
+          "id": 4,
+          "title": "Container Memory Usage",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(TimeUnix) as time, ResourceAttributes['k8s.pod.name'] as pod, avg(Value) / 1024 / 1024 as value FROM otel.otel_metrics_gauge WHERE MetricName LIKE 'container_memory_working_set_bytes' AND time >= now() - INTERVAL 6 HOUR GROUP BY time, pod ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10},
+              "unit": "MiB"
+            }
+          }
+        },
+        {
+          "id": 5,
+          "title": "Top Metrics by Cardinality",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT MetricName, count() as samples, count(DISTINCT ResourceAttributes['k8s.pod.name']) as unique_pods FROM otel.otel_metrics_sum WHERE TimeUnix >= now() - INTERVAL 1 HOUR GROUP BY MetricName ORDER BY samples DESC LIMIT 20",
+            "format": 1
+          }]
+        },
+        {
+          "id": 6,
+          "title": "Error Rate by Service",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['service.name'] as service, countIf(Attributes['status'] >= '400') as errors, count() as total, (errors * 100.0 / total) as error_rate FROM otel.otel_metrics_sum WHERE MetricName = 'http_requests_total' AND TimeUnix >= now() - INTERVAL 1 HOUR GROUP BY service ORDER BY error_rate DESC",
+            "format": 1
+          }]
+        }
+      ]
+    }
+
+  logs.json: |
+    {
+      "title": "Azure OTel - Logs",
+      "uid": "azure-otel-logs",
+      "tags": ["azure-otel", "logs"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Log Volume by Severity",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfMinute(Timestamp) as time, SeverityText, count() as value FROM otel.otel_logs WHERE time >= now() - INTERVAL 6 HOUR GROUP BY time, SeverityText ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"drawStyle": "bars", "fillOpacity": 80, "stacking": {"mode": "normal"}},
+              "unit": "logs/min"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "title": "Logs by Namespace",
+          "type": "piechart",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['k8s.namespace.name'] as namespace, count() as value FROM otel.otel_logs WHERE Timestamp >= now() - INTERVAL 1 HOUR GROUP BY namespace ORDER BY value DESC LIMIT 10",
+            "format": 1
+          }],
+          "options": {
+            "legend": {"displayMode": "table", "placement": "right"},
+            "pieType": "donut"
+          }
+        },
+        {
+          "id": 3,
+          "title": "Error and Fatal Logs",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 8},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod, SeverityText, Body FROM otel.otel_logs WHERE SeverityText IN ('ERROR', 'FATAL') AND Timestamp >= now() - INTERVAL 6 HOUR ORDER BY Timestamp DESC LIMIT 100",
+            "format": 1
+          }],
+          "options": {
+            "showHeader": true,
+            "sortBy": [{"displayName": "Timestamp", "desc": true}]
+          }
+        },
+        {
+          "id": 4,
+          "title": "Log Search (Full Text)",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 18},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod, SeverityText, Body FROM otel.otel_logs WHERE Body LIKE '%${search_term:text}%' AND Timestamp >= now() - INTERVAL ${time_range:text} ORDER BY Timestamp DESC LIMIT 100",
+            "format": 1
+          }],
+          "options": {
+            "showHeader": true
+          }
+        },
+        {
+          "id": 5,
+          "title": "Top Log Producers",
+          "type": "bargauge",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 28},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['k8s.pod.name'] as pod, count() as logs FROM otel.otel_logs WHERE Timestamp >= now() - INTERVAL 1 HOUR GROUP BY pod ORDER BY logs DESC LIMIT 10",
+            "format": 1
+          }],
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "gradient"
+          }
+        },
+        {
+          "id": 6,
+          "title": "Logs with Trace Context",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 28},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, TraceId, SpanId, SeverityText, Body FROM otel.otel_logs WHERE TraceId != '' AND Timestamp >= now() - INTERVAL 1 HOUR ORDER BY Timestamp DESC LIMIT 50",
+            "format": 1
+          }]
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "search_term",
+            "type": "textbox",
+            "label": "Search",
+            "current": {"value": "error"}
+          },
+          {
+            "name": "time_range",
+            "type": "textbox",
+            "label": "Time Range",
+            "current": {"value": "1 HOUR"}
+          }
+        ]
+      }
+    }

@@ -1,0 +1,1182 @@
+---
+# Advanced Dashboards with Query Builders and Interactive Exploration
+# Comprehensive coverage for metrics, logs, traces, and profiles
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-query-builder
+  namespace: monitoring
+data:
+  query-builder.json: |
+    {
+      "title": "Azure OTel - Query Builder",
+      "uid": "azure-otel-query-builder",
+      "tags": ["azure-otel", "query-builder", "explorer"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "📊 Metrics Query Builder",
+          "type": "timeseries",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(TimeUnix, INTERVAL ${interval}) as time, ${metric_aggregation}(Value) as value FROM otel.${metric_table} WHERE MetricName ${metric_filter_op} '${metric_name}' ${namespace_filter} ${pod_filter} AND time >= now() - INTERVAL ${time_range} ${group_by_clause} ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 2},
+              "unit": "${metric_unit}"
+            }
+          },
+          "description": "Build custom metric queries by selecting table, metric name, aggregation, and filters"
+        },
+        {
+          "id": 2,
+          "title": "📝 Logs Query Builder",
+          "type": "table",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 10},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod, ResourceAttributes['k8s.container.name'] as container, SeverityText, Body ${log_extra_fields} FROM otel.otel_logs WHERE ${log_severity_filter} ${log_namespace_filter} ${log_pod_filter} ${log_search_filter} AND Timestamp >= now() - INTERVAL ${time_range} ORDER BY Timestamp DESC LIMIT ${log_limit}",
+            "format": 1
+          }],
+          "options": {
+            "showHeader": true,
+            "sortBy": [{"displayName": "Timestamp", "desc": true}],
+            "footer": {"show": true, "reducer": ["count"]}
+          },
+          "description": "Build custom log queries with filters for namespace, pod, severity, and full-text search"
+        },
+        {
+          "id": 3,
+          "title": "🔍 Trace Query Builder",
+          "type": "table",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 22},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, TraceId, SpanId, SpanName, Duration / 1000000 as duration_ms, StatusCode, ResourceAttributes['service.name'] as service ${trace_extra_fields} FROM otel.otel_traces WHERE ${trace_service_filter} ${trace_status_filter} ${trace_operation_filter} ${trace_duration_filter} AND Timestamp >= now() - INTERVAL ${time_range} ORDER BY ${trace_order_by} LIMIT ${trace_limit}",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "Timestamp": "Time",
+                "TraceId": "Trace ID",
+                "SpanId": "Span ID",
+                "SpanName": "Operation",
+                "duration_ms": "Duration (ms)",
+                "StatusCode": "Status",
+                "service": "Service"
+              }
+            }
+          }],
+          "description": "Build custom trace queries with filters for service, status, operation, and duration"
+        },
+        {
+          "id": 4,
+          "title": "🔥 Profile Query Builder",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 34},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "${profile_type}",
+            "queryType": "profile",
+            "labelSelector": "{${profile_label_filter}}"
+          }],
+          "description": "Explore profiles by selecting profile type and applying label filters"
+        },
+        {
+          "id": 5,
+          "title": "📈 Custom Aggregation Results",
+          "type": "stat",
+          "gridPos": {"h": 6, "w": 6, "x": 0, "y": 46},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ${custom_aggregation} as value FROM otel.${custom_table} WHERE ${custom_where_clause} AND ${custom_time_field} >= now() - INTERVAL ${time_range}",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "unit": "${custom_unit}",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "blue"},
+                  {"value": 0, "color": "green"}
+                ]
+              }
+            }
+          },
+          "description": "Execute custom SQL aggregations on any table"
+        },
+        {
+          "id": 6,
+          "title": "🎯 Quick Stats",
+          "type": "stat",
+          "gridPos": {"h": 6, "w": 18, "x": 6, "y": 46},
+          "targets": [
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count() as 'Total Metrics' FROM otel.otel_metrics_sum WHERE TimeUnix >= now() - INTERVAL ${time_range}",
+              "format": 1,
+              "refId": "A"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count() as 'Total Logs' FROM otel.otel_logs WHERE Timestamp >= now() - INTERVAL ${time_range}",
+              "format": 1,
+              "refId": "B"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count(DISTINCT TraceId) as 'Total Traces' FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL ${time_range}",
+              "format": 1,
+              "refId": "C"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count() as 'Total Spans' FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL ${time_range}",
+              "format": 1,
+              "refId": "D"
+            }
+          ],
+          "options": {
+            "orientation": "horizontal",
+            "textMode": "value_and_name"
+          }
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "time_range",
+            "type": "custom",
+            "label": "Time Range",
+            "options": [
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR", "selected": true},
+              {"text": "6 hours", "value": "6 HOUR"},
+              {"text": "24 hours", "value": "24 HOUR"},
+              {"text": "7 days", "value": "7 DAY"}
+            ],
+            "current": {"text": "1 hour", "value": "1 HOUR"},
+            "multi": false
+          },
+          {
+            "name": "interval",
+            "type": "custom",
+            "label": "Interval",
+            "options": [
+              {"text": "10 seconds", "value": "10 SECOND"},
+              {"text": "30 seconds", "value": "30 SECOND"},
+              {"text": "1 minute", "value": "1 MINUTE", "selected": true},
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR"}
+            ],
+            "current": {"text": "1 minute", "value": "1 MINUTE"}
+          },
+          {
+            "name": "metric_table",
+            "type": "custom",
+            "label": "Metric Table",
+            "options": [
+              {"text": "Sum", "value": "otel_metrics_sum", "selected": true},
+              {"text": "Gauge", "value": "otel_metrics_gauge"},
+              {"text": "Histogram", "value": "otel_metrics_histogram"}
+            ],
+            "current": {"text": "Sum", "value": "otel_metrics_sum"}
+          },
+          {
+            "name": "metric_name",
+            "type": "query",
+            "label": "Metric Name",
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "query": "SELECT DISTINCT MetricName FROM otel.otel_metrics_sum LIMIT 100",
+            "current": {"value": "http_requests_total"},
+            "multi": false,
+            "includeAll": false,
+            "refresh": 2
+          },
+          {
+            "name": "metric_filter_op",
+            "type": "custom",
+            "label": "Metric Filter",
+            "options": [
+              {"text": "Equals", "value": "=", "selected": true},
+              {"text": "Like", "value": "LIKE"},
+              {"text": "Not Equals", "value": "!="}
+            ],
+            "current": {"text": "Equals", "value": "="}
+          },
+          {
+            "name": "metric_aggregation",
+            "type": "custom",
+            "label": "Aggregation",
+            "options": [
+              {"text": "Sum", "value": "sum", "selected": true},
+              {"text": "Average", "value": "avg"},
+              {"text": "Min", "value": "min"},
+              {"text": "Max", "value": "max"},
+              {"text": "Count", "value": "count"},
+              {"text": "P50", "value": "quantile(0.50)"},
+              {"text": "P95", "value": "quantile(0.95)"},
+              {"text": "P99", "value": "quantile(0.99)"}
+            ],
+            "current": {"text": "Sum", "value": "sum"}
+          },
+          {
+            "name": "metric_unit",
+            "type": "custom",
+            "label": "Unit",
+            "options": [
+              {"text": "None", "value": "short", "selected": true},
+              {"text": "Requests/sec", "value": "reqps"},
+              {"text": "Percent", "value": "percent"},
+              {"text": "Milliseconds", "value": "ms"},
+              {"text": "Seconds", "value": "s"},
+              {"text": "Bytes", "value": "bytes"},
+              {"text": "MiB", "value": "MiB"}
+            ],
+            "current": {"text": "None", "value": "short"}
+          },
+          {
+            "name": "group_by_field",
+            "type": "custom",
+            "label": "Group By",
+            "options": [
+              {"text": "None", "value": "", "selected": true},
+              {"text": "Service", "value": "ResourceAttributes['service.name']"},
+              {"text": "Pod", "value": "ResourceAttributes['k8s.pod.name']"},
+              {"text": "Namespace", "value": "ResourceAttributes['k8s.namespace.name']"},
+              {"text": "Node", "value": "ResourceAttributes['k8s.node.name']"}
+            ],
+            "current": {"text": "None", "value": ""}
+          },
+          {
+            "name": "group_by_clause",
+            "type": "custom",
+            "label": "Group By Clause",
+            "options": [
+              {"text": "None", "value": "", "selected": true},
+              {"text": "Enable", "value": "GROUP BY time, ${group_by_field}"}
+            ],
+            "current": {"text": "None", "value": ""}
+          },
+          {
+            "name": "namespace_filter",
+            "type": "custom",
+            "label": "Namespace Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "monitoring", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'monitoring'"},
+              {"text": "default", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'default'"},
+              {"text": "kube-system", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'kube-system'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "pod_filter",
+            "type": "custom",
+            "label": "Pod Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Custom (type below)", "value": "AND ResourceAttributes['k8s.pod.name'] LIKE '%${pod_name_pattern}%'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "pod_name_pattern",
+            "type": "textbox",
+            "label": "Pod Name Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "log_severity_filter",
+            "type": "custom",
+            "label": "Log Severity",
+            "options": [
+              {"text": "All", "value": "1=1", "selected": true},
+              {"text": "ERROR + FATAL", "value": "SeverityText IN ('ERROR', 'FATAL')"},
+              {"text": "WARN + ERROR + FATAL", "value": "SeverityText IN ('WARN', 'ERROR', 'FATAL')"},
+              {"text": "INFO only", "value": "SeverityText = 'INFO'"},
+              {"text": "DEBUG", "value": "SeverityText = 'DEBUG'"}
+            ],
+            "current": {"text": "All", "value": "1=1"}
+          },
+          {
+            "name": "log_namespace_filter",
+            "type": "custom",
+            "label": "Log Namespace",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "monitoring", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'monitoring'"},
+              {"text": "default", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'default'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "log_pod_filter",
+            "type": "custom",
+            "label": "Log Pod Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Custom (type below)", "value": "AND ResourceAttributes['k8s.pod.name'] LIKE '%${log_pod_pattern}%'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "log_pod_pattern",
+            "type": "textbox",
+            "label": "Log Pod Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "log_search_term",
+            "type": "textbox",
+            "label": "Search Term",
+            "current": {"value": ""}
+          },
+          {
+            "name": "log_search_filter",
+            "type": "custom",
+            "label": "Log Search",
+            "options": [
+              {"text": "No search", "value": "", "selected": true},
+              {"text": "Search in body", "value": "AND Body LIKE '%${log_search_term}%'"}
+            ],
+            "current": {"text": "No search", "value": ""}
+          },
+          {
+            "name": "log_extra_fields",
+            "type": "custom",
+            "label": "Extra Fields",
+            "options": [
+              {"text": "None", "value": "", "selected": true},
+              {"text": "TraceId + SpanId", "value": ", TraceId, SpanId"},
+              {"text": "All Attributes", "value": ", LogAttributes, ResourceAttributes"}
+            ],
+            "current": {"text": "None", "value": ""}
+          },
+          {
+            "name": "log_limit",
+            "type": "custom",
+            "label": "Log Limit",
+            "options": [
+              {"text": "100", "value": "100", "selected": true},
+              {"text": "500", "value": "500"},
+              {"text": "1000", "value": "1000"},
+              {"text": "5000", "value": "5000"}
+            ],
+            "current": {"text": "100", "value": "100"}
+          },
+          {
+            "name": "trace_service_filter",
+            "type": "custom",
+            "label": "Trace Service",
+            "options": [
+              {"text": "All", "value": "1=1", "selected": true},
+              {"text": "Custom (type below)", "value": "ResourceAttributes['service.name'] LIKE '%${trace_service_pattern}%'"}
+            ],
+            "current": {"text": "All", "value": "1=1"}
+          },
+          {
+            "name": "trace_service_pattern",
+            "type": "textbox",
+            "label": "Service Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "trace_status_filter",
+            "type": "custom",
+            "label": "Trace Status",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Errors only", "value": "AND StatusCode = 'STATUS_CODE_ERROR'"},
+              {"text": "Success only", "value": "AND StatusCode = 'STATUS_CODE_OK'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "trace_operation_filter",
+            "type": "custom",
+            "label": "Operation Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Custom (type below)", "value": "AND SpanName LIKE '%${trace_operation_pattern}%'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "trace_operation_pattern",
+            "type": "textbox",
+            "label": "Operation Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "trace_duration_filter",
+            "type": "custom",
+            "label": "Duration Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Slow (>1s)", "value": "AND Duration > 1000000000"},
+              {"text": "Very Slow (>5s)", "value": "AND Duration > 5000000000"},
+              {"text": "Fast (<100ms)", "value": "AND Duration < 100000000"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "trace_extra_fields",
+            "type": "custom",
+            "label": "Trace Extra Fields",
+            "options": [
+              {"text": "None", "value": "", "selected": true},
+              {"text": "Attributes", "value": ", SpanAttributes"},
+              {"text": "All", "value": ", SpanAttributes, ResourceAttributes"}
+            ],
+            "current": {"text": "None", "value": ""}
+          },
+          {
+            "name": "trace_order_by",
+            "type": "custom",
+            "label": "Order By",
+            "options": [
+              {"text": "Timestamp (newest)", "value": "Timestamp DESC", "selected": true},
+              {"text": "Timestamp (oldest)", "value": "Timestamp ASC"},
+              {"text": "Duration (slowest)", "value": "Duration DESC"},
+              {"text": "Duration (fastest)", "value": "Duration ASC"}
+            ],
+            "current": {"text": "Timestamp (newest)", "value": "Timestamp DESC"}
+          },
+          {
+            "name": "trace_limit",
+            "type": "custom",
+            "label": "Trace Limit",
+            "options": [
+              {"text": "50", "value": "50", "selected": true},
+              {"text": "100", "value": "100"},
+              {"text": "500", "value": "500"},
+              {"text": "1000", "value": "1000"}
+            ],
+            "current": {"text": "50", "value": "50"}
+          },
+          {
+            "name": "profile_type",
+            "type": "custom",
+            "label": "Profile Type",
+            "options": [
+              {"text": "CPU", "value": "process_cpu:cpu:nanoseconds:cpu:nanoseconds", "selected": true},
+              {"text": "Memory (in-use)", "value": "memory:inuse_space:bytes:space:bytes"},
+              {"text": "Memory (allocations)", "value": "memory:alloc_space:bytes:space:bytes"},
+              {"text": "Goroutines", "value": "goroutines:goroutine:count::count"},
+              {"text": "Mutex", "value": "mutex:contentions:count::count"},
+              {"text": "Block", "value": "block:contentions:count::count"}
+            ],
+            "current": {"text": "CPU", "value": "process_cpu:cpu:nanoseconds:cpu:nanoseconds"}
+          },
+          {
+            "name": "profile_label_filter",
+            "type": "textbox",
+            "label": "Profile Label Filter",
+            "current": {"value": "service_name=~\".*\""},
+            "description": "Example: service_name=~\"my-service\", pod=~\"my-pod.*\""
+          },
+          {
+            "name": "custom_table",
+            "type": "custom",
+            "label": "Custom Table",
+            "options": [
+              {"text": "Metrics (Sum)", "value": "otel_metrics_sum", "selected": true},
+              {"text": "Metrics (Gauge)", "value": "otel_metrics_gauge"},
+              {"text": "Logs", "value": "otel_logs"},
+              {"text": "Traces", "value": "otel_traces"}
+            ],
+            "current": {"text": "Metrics (Sum)", "value": "otel_metrics_sum"}
+          },
+          {
+            "name": "custom_aggregation",
+            "type": "textbox",
+            "label": "Custom Aggregation",
+            "current": {"value": "count(*)"},
+            "description": "Example: count(*), sum(Value), avg(Duration)"
+          },
+          {
+            "name": "custom_where_clause",
+            "type": "textbox",
+            "label": "Custom WHERE Clause",
+            "current": {"value": "1=1"},
+            "description": "Example: MetricName = 'http_requests_total'"
+          },
+          {
+            "name": "custom_time_field",
+            "type": "custom",
+            "label": "Time Field",
+            "options": [
+              {"text": "TimeUnix", "value": "TimeUnix", "selected": true},
+              {"text": "Timestamp", "value": "Timestamp"}
+            ],
+            "current": {"text": "TimeUnix", "value": "TimeUnix"}
+          },
+          {
+            "name": "custom_unit",
+            "type": "textbox",
+            "label": "Custom Unit",
+            "current": {"value": "short"}
+          }
+        ]
+      }
+    }
+
+  metrics-explorer.json: |
+    {
+      "title": "Azure OTel - Metrics Explorer",
+      "uid": "azure-otel-metrics-explorer",
+      "tags": ["azure-otel", "metrics", "explorer"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Metric Catalog",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT MetricName, count() as samples, count(DISTINCT ResourceAttributes['k8s.pod.name']) as unique_pods, min(TimeUnix) as first_seen, max(TimeUnix) as last_seen FROM otel.${table} WHERE TimeUnix >= now() - INTERVAL 24 HOUR ${metric_name_filter} GROUP BY MetricName ORDER BY ${catalog_order_by} LIMIT 100",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "MetricName": "Metric Name",
+                "samples": "Sample Count",
+                "unique_pods": "Pod Count",
+                "first_seen": "First Seen",
+                "last_seen": "Last Seen"
+              }
+            }
+          }],
+          "description": "Browse all available metrics with metadata"
+        },
+        {
+          "id": 2,
+          "title": "Selected Metric Time Series",
+          "type": "timeseries",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(TimeUnix, INTERVAL ${graph_interval}) as time, ${aggregation}(Value) as value FROM otel.${table} WHERE MetricName = '${selected_metric}' AND time >= now() - INTERVAL ${time_window} ${dimension_group} ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"drawStyle": "line", "fillOpacity": 15, "lineWidth": 2, "pointSize": 5},
+              "unit": "short"
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "Metric Dimensions",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 10},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT arrayJoin(mapKeys(Attributes)) as dimension, count() as occurrences FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL 1 HOUR GROUP BY dimension ORDER BY occurrences DESC LIMIT 50",
+            "format": 1
+          }],
+          "description": "Available dimensions (attributes) for selected metric"
+        },
+        {
+          "id": 4,
+          "title": "Dimension Values",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 8, "x": 8, "y": 10},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Attributes['${dimension_key}'] as value, count() as count FROM otel.${table} WHERE MetricName = '${selected_metric}' AND Attributes['${dimension_key}'] != '' AND TimeUnix >= now() - INTERVAL 1 HOUR GROUP BY value ORDER BY count DESC LIMIT 50",
+            "format": 1
+          }],
+          "description": "Values for selected dimension"
+        },
+        {
+          "id": 5,
+          "title": "Resource Attributes",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 8, "x": 16, "y": 10},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT arrayJoin(mapKeys(ResourceAttributes)) as attribute, count(DISTINCT ResourceAttributes[attribute]) as unique_values FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL 1 HOUR GROUP BY attribute ORDER BY unique_values DESC",
+            "format": 1
+          }],
+          "description": "Resource attributes and their cardinality"
+        },
+        {
+          "id": 6,
+          "title": "Percentile Distribution",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(TimeUnix, INTERVAL ${graph_interval}) as time, quantile(0.50)(Value) as p50, quantile(0.95)(Value) as p95, quantile(0.99)(Value) as p99, max(Value) as max FROM otel.${table} WHERE MetricName = '${selected_metric}' AND time >= now() - INTERVAL ${time_window} GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 0, "lineWidth": 2}
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "max"},
+                "properties": [{"id": "custom.lineStyle", "value": {"dash": [10, 10], "fill": "dash"}}]
+              }
+            ]
+          }
+        },
+        {
+          "id": 7,
+          "title": "Top N by Value",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ${top_n_dimension} as dimension, ${aggregation}(Value) as value, count() as samples FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL ${time_window} GROUP BY dimension ORDER BY value DESC LIMIT ${top_n_limit}",
+            "format": 1
+          }]
+        },
+        {
+          "id": 8,
+          "title": "Metric Rate of Change",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 26},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "WITH agg AS (SELECT toStartOfInterval(TimeUnix, INTERVAL ${graph_interval}) as time, ${aggregation}(Value) as value FROM otel.${table} WHERE MetricName = '${selected_metric}' AND time >= now() - INTERVAL ${time_window} GROUP BY time ORDER BY time) SELECT time, value, value - lagInFrame(value, 1) OVER (ORDER BY time) as rate_of_change FROM agg",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10}
+            }
+          }
+        },
+        {
+          "id": 9,
+          "title": "Cardinality Analysis",
+          "type": "stat",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 26},
+          "targets": [
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count(DISTINCT ResourceAttributes['k8s.pod.name']) as 'Unique Pods' FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL 1 HOUR",
+              "format": 1,
+              "refId": "A"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count(DISTINCT ResourceAttributes['k8s.namespace.name']) as 'Unique Namespaces' FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL 1 HOUR",
+              "format": 1,
+              "refId": "B"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count(DISTINCT ResourceAttributes['service.name']) as 'Unique Services' FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL 1 HOUR",
+              "format": 1,
+              "refId": "C"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count() as 'Total Samples' FROM otel.${table} WHERE MetricName = '${selected_metric}' AND TimeUnix >= now() - INTERVAL 1 HOUR",
+              "format": 1,
+              "refId": "D"
+            }
+          ],
+          "options": {
+            "orientation": "horizontal",
+            "textMode": "value_and_name"
+          }
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "table",
+            "type": "custom",
+            "label": "Metric Type",
+            "options": [
+              {"text": "Sum (Counters)", "value": "otel_metrics_sum", "selected": true},
+              {"text": "Gauge", "value": "otel_metrics_gauge"},
+              {"text": "Histogram", "value": "otel_metrics_histogram"}
+            ],
+            "current": {"text": "Sum (Counters)", "value": "otel_metrics_sum"}
+          },
+          {
+            "name": "selected_metric",
+            "type": "query",
+            "label": "Metric Name",
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "query": "SELECT DISTINCT MetricName FROM otel.${table} WHERE TimeUnix >= now() - INTERVAL 24 HOUR ORDER BY MetricName LIMIT 1000",
+            "current": {"value": "http_requests_total"},
+            "multi": false,
+            "includeAll": false,
+            "refresh": 2
+          },
+          {
+            "name": "time_window",
+            "type": "custom",
+            "label": "Time Window",
+            "options": [
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR", "selected": true},
+              {"text": "6 hours", "value": "6 HOUR"},
+              {"text": "24 hours", "value": "24 HOUR"},
+              {"text": "7 days", "value": "7 DAY"}
+            ],
+            "current": {"text": "1 hour", "value": "1 HOUR"}
+          },
+          {
+            "name": "graph_interval",
+            "type": "custom",
+            "label": "Graph Interval",
+            "options": [
+              {"text": "10 seconds", "value": "10 SECOND"},
+              {"text": "30 seconds", "value": "30 SECOND"},
+              {"text": "1 minute", "value": "1 MINUTE", "selected": true},
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"}
+            ],
+            "current": {"text": "1 minute", "value": "1 MINUTE"}
+          },
+          {
+            "name": "aggregation",
+            "type": "custom",
+            "label": "Aggregation",
+            "options": [
+              {"text": "Sum", "value": "sum", "selected": true},
+              {"text": "Average", "value": "avg"},
+              {"text": "Min", "value": "min"},
+              {"text": "Max", "value": "max"},
+              {"text": "Count", "value": "count"}
+            ],
+            "current": {"text": "Sum", "value": "sum"}
+          },
+          {
+            "name": "dimension_group",
+            "type": "custom",
+            "label": "Group By",
+            "options": [
+              {"text": "None", "value": "", "selected": true},
+              {"text": "Service", "value": ", ResourceAttributes['service.name'] GROUP BY time, ResourceAttributes['service.name']"},
+              {"text": "Pod", "value": ", ResourceAttributes['k8s.pod.name'] GROUP BY time, ResourceAttributes['k8s.pod.name']"},
+              {"text": "Namespace", "value": ", ResourceAttributes['k8s.namespace.name'] GROUP BY time, ResourceAttributes['k8s.namespace.name']"}
+            ],
+            "current": {"text": "None", "value": ""}
+          },
+          {
+            "name": "dimension_key",
+            "type": "textbox",
+            "label": "Dimension Key",
+            "current": {"value": "endpoint"},
+            "description": "Enter dimension name from the Metric Dimensions table"
+          },
+          {
+            "name": "top_n_dimension",
+            "type": "custom",
+            "label": "Top N Dimension",
+            "options": [
+              {"text": "Service", "value": "ResourceAttributes['service.name']", "selected": true},
+              {"text": "Pod", "value": "ResourceAttributes['k8s.pod.name']"},
+              {"text": "Namespace", "value": "ResourceAttributes['k8s.namespace.name']"},
+              {"text": "Node", "value": "ResourceAttributes['k8s.node.name']"}
+            ],
+            "current": {"text": "Service", "value": "ResourceAttributes['service.name']"}
+          },
+          {
+            "name": "top_n_limit",
+            "type": "custom",
+            "label": "Top N Limit",
+            "options": [
+              {"text": "10", "value": "10", "selected": true},
+              {"text": "20", "value": "20"},
+              {"text": "50", "value": "50"},
+              {"text": "100", "value": "100"}
+            ],
+            "current": {"text": "10", "value": "10"}
+          },
+          {
+            "name": "catalog_order_by",
+            "type": "custom",
+            "label": "Catalog Order",
+            "options": [
+              {"text": "Most Samples", "value": "samples DESC", "selected": true},
+              {"text": "Metric Name", "value": "MetricName ASC"},
+              {"text": "Most Pods", "value": "unique_pods DESC"},
+              {"text": "Recently Seen", "value": "last_seen DESC"}
+            ],
+            "current": {"text": "Most Samples", "value": "samples DESC"}
+          },
+          {
+            "name": "metric_name_filter",
+            "type": "textbox",
+            "label": "Filter Metrics",
+            "current": {"value": ""},
+            "description": "Filter metric names (e.g., 'http' for HTTP metrics)"
+          }
+        ]
+      }
+    }
+
+  logs-explorer.json: |
+    {
+      "title": "Azure OTel - Logs Explorer",
+      "uid": "azure-otel-logs-explorer",
+      "tags": ["azure-otel", "logs", "explorer"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Log Stream (Live)",
+          "type": "logs",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, SeverityText, Body, ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod, ResourceAttributes['k8s.container.name'] as container, TraceId, SpanId FROM otel.otel_logs WHERE ${severity_filter} ${namespace_filter_logs} ${pod_filter_logs} ${container_filter} ${search_filter} AND Timestamp >= now() - INTERVAL ${time_range_logs} ORDER BY Timestamp DESC LIMIT ${stream_limit}",
+            "format": 1
+          }],
+          "options": {
+            "showTime": true,
+            "showLabels": true,
+            "sortOrder": "Descending",
+            "wrapLogMessage": true,
+            "enableLogDetails": true
+          }
+        },
+        {
+          "id": 2,
+          "title": "Log Volume Over Time",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${log_interval}) as time, SeverityText, count() as count FROM otel.otel_logs WHERE ${severity_filter} ${namespace_filter_logs} ${pod_filter_logs} AND time >= now() - INTERVAL ${time_range_logs} GROUP BY time, SeverityText ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"drawStyle": "bars", "fillOpacity": 80, "stacking": {"mode": "normal"}},
+              "unit": "logs"
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "ERROR"},
+                "properties": [{"id": "color", "value": {"fixedColor": "red", "mode": "fixed"}}]
+              },
+              {
+                "matcher": {"id": "byName", "options": "WARN"},
+                "properties": [{"id": "color", "value": {"fixedColor": "yellow", "mode": "fixed"}}]
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "title": "Log Distribution",
+          "type": "piechart",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ${distribution_field} as field, count() as count FROM otel.otel_logs WHERE ${severity_filter} ${namespace_filter_logs} AND Timestamp >= now() - INTERVAL ${time_range_logs} GROUP BY field ORDER BY count DESC LIMIT 15",
+            "format": 1
+          }],
+          "options": {
+            "legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"]},
+            "pieType": "donut"
+          }
+        },
+        {
+          "id": 4,
+          "title": "Error Pattern Analysis",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 20},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT substring(Body, 1, 100) as error_pattern, count() as occurrences, max(Timestamp) as last_seen, arrayStringConcat(groupArray(DISTINCT ResourceAttributes['k8s.pod.name']), ', ') as affected_pods FROM otel.otel_logs WHERE SeverityText IN ('ERROR', 'FATAL') ${namespace_filter_logs} AND Timestamp >= now() - INTERVAL ${time_range_logs} GROUP BY error_pattern ORDER BY occurrences DESC LIMIT 20",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "error_pattern": "Error Pattern",
+                "occurrences": "Count",
+                "last_seen": "Last Seen",
+                "affected_pods": "Affected Pods"
+              }
+            }
+          }]
+        },
+        {
+          "id": 5,
+          "title": "Log Context (Trace Correlation)",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 20},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, TraceId, SpanId, SeverityText, Body, ResourceAttributes['service.name'] as service FROM otel.otel_logs WHERE TraceId != '' ${severity_filter} ${namespace_filter_logs} AND Timestamp >= now() - INTERVAL ${time_range_logs} ORDER BY Timestamp DESC LIMIT 100",
+            "format": 1
+          }],
+          "description": "Logs with trace context for correlation"
+        },
+        {
+          "id": 6,
+          "title": "Top Log Producers",
+          "type": "bargauge",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 30},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['k8s.pod.name'] as pod, count() as logs FROM otel.otel_logs WHERE ${severity_filter} ${namespace_filter_logs} AND Timestamp >= now() - INTERVAL ${time_range_logs} GROUP BY pod ORDER BY logs DESC LIMIT 15",
+            "format": 1
+          }],
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "gradient",
+            "showUnfilled": true
+          }
+        },
+        {
+          "id": 7,
+          "title": "Log Rate by Service",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 8, "x": 8, "y": 30},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${log_interval}) as time, ResourceAttributes['service.name'] as service, count() as count FROM otel.otel_logs WHERE ${severity_filter} ${namespace_filter_logs} AND time >= now() - INTERVAL ${time_range_logs} GROUP BY time, service ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10, "lineWidth": 2}
+            }
+          }
+        },
+        {
+          "id": 8,
+          "title": "Advanced Search Results",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 8, "x": 16, "y": 30},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, SeverityText, Body, ResourceAttributes['k8s.namespace.name'] as namespace, ResourceAttributes['k8s.pod.name'] as pod FROM otel.otel_logs WHERE ${advanced_search_clause} AND Timestamp >= now() - INTERVAL ${time_range_logs} ORDER BY Timestamp DESC LIMIT 100",
+            "format": 1
+          }],
+          "description": "Use regex or complex search patterns"
+        },
+        {
+          "id": 9,
+          "title": "Log Attribute Explorer",
+          "type": "table",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 38},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT arrayJoin(mapKeys(LogAttributes)) as attribute, count() as occurrences FROM otel.otel_logs WHERE ${severity_filter} ${namespace_filter_logs} AND Timestamp >= now() - INTERVAL ${time_range_logs} AND mapKeys(LogAttributes) != [] GROUP BY attribute ORDER BY occurrences DESC LIMIT 50",
+            "format": 1
+          }],
+          "description": "Discover available log attributes"
+        },
+        {
+          "id": 10,
+          "title": "Hourly Error Rate",
+          "type": "stat",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 38},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT countIf(SeverityText IN ('ERROR', 'FATAL')) * 100.0 / count() as error_rate FROM otel.otel_logs WHERE ${namespace_filter_logs} AND Timestamp >= now() - INTERVAL 1 HOUR",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "unit": "percent",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 1, "color": "yellow"},
+                  {"value": 5, "color": "orange"},
+                  {"value": 10, "color": "red"}
+                ]
+              }
+            }
+          },
+          "options": {
+            "textMode": "value_and_name",
+            "graphMode": "area"
+          }
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "time_range_logs",
+            "type": "custom",
+            "label": "Time Range",
+            "options": [
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR", "selected": true},
+              {"text": "6 hours", "value": "6 HOUR"},
+              {"text": "24 hours", "value": "24 HOUR"}
+            ],
+            "current": {"text": "1 hour", "value": "1 HOUR"}
+          },
+          {
+            "name": "log_interval",
+            "type": "custom",
+            "label": "Interval",
+            "options": [
+              {"text": "10 seconds", "value": "10 SECOND"},
+              {"text": "30 seconds", "value": "30 SECOND"},
+              {"text": "1 minute", "value": "1 MINUTE", "selected": true},
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"}
+            ],
+            "current": {"text": "1 minute", "value": "1 MINUTE"}
+          },
+          {
+            "name": "severity_filter",
+            "type": "custom",
+            "label": "Severity",
+            "options": [
+              {"text": "All", "value": "1=1", "selected": true},
+              {"text": "ERROR + FATAL", "value": "SeverityText IN ('ERROR', 'FATAL')"},
+              {"text": "WARN + ERROR + FATAL", "value": "SeverityText IN ('WARN', 'ERROR', 'FATAL')"},
+              {"text": "INFO", "value": "SeverityText = 'INFO'"},
+              {"text": "DEBUG", "value": "SeverityText = 'DEBUG'"}
+            ],
+            "current": {"text": "All", "value": "1=1"}
+          },
+          {
+            "name": "namespace_filter_logs",
+            "type": "custom",
+            "label": "Namespace",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "monitoring", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'monitoring'"},
+              {"text": "default", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'default'"},
+              {"text": "kube-system", "value": "AND ResourceAttributes['k8s.namespace.name'] = 'kube-system'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "pod_filter_logs",
+            "type": "custom",
+            "label": "Pod Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Custom", "value": "AND ResourceAttributes['k8s.pod.name'] LIKE '%${pod_pattern_logs}%'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "pod_pattern_logs",
+            "type": "textbox",
+            "label": "Pod Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "container_filter",
+            "type": "custom",
+            "label": "Container Filter",
+            "options": [
+              {"text": "All", "value": "", "selected": true},
+              {"text": "Custom", "value": "AND ResourceAttributes['k8s.container.name'] LIKE '%${container_pattern}%'"}
+            ],
+            "current": {"text": "All", "value": ""}
+          },
+          {
+            "name": "container_pattern",
+            "type": "textbox",
+            "label": "Container Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "search_term_logs",
+            "type": "textbox",
+            "label": "Search in Body",
+            "current": {"value": ""}
+          },
+          {
+            "name": "search_filter",
+            "type": "custom",
+            "label": "Enable Search",
+            "options": [
+              {"text": "No", "value": "", "selected": true},
+              {"text": "Yes", "value": "AND Body LIKE '%${search_term_logs}%'"}
+            ],
+            "current": {"text": "No", "value": ""}
+          },
+          {
+            "name": "stream_limit",
+            "type": "custom",
+            "label": "Stream Limit",
+            "options": [
+              {"text": "100", "value": "100", "selected": true},
+              {"text": "500", "value": "500"},
+              {"text": "1000", "value": "1000"},
+              {"text": "5000", "value": "5000"}
+            ],
+            "current": {"text": "100", "value": "100"}
+          },
+          {
+            "name": "distribution_field",
+            "type": "custom",
+            "label": "Distribution By",
+            "options": [
+              {"text": "Namespace", "value": "ResourceAttributes['k8s.namespace.name']", "selected": true},
+              {"text": "Pod", "value": "ResourceAttributes['k8s.pod.name']"},
+              {"text": "Service", "value": "ResourceAttributes['service.name']"},
+              {"text": "Severity", "value": "SeverityText"}
+            ],
+            "current": {"text": "Namespace", "value": "ResourceAttributes['k8s.namespace.name']"}
+          },
+          {
+            "name": "advanced_search_pattern",
+            "type": "textbox",
+            "label": "Advanced Search Regex",
+            "current": {"value": ".*error.*"},
+            "description": "Use ClickHouse regex patterns"
+          },
+          {
+            "name": "advanced_search_clause",
+            "type": "custom",
+            "label": "Advanced Search",
+            "options": [
+              {"text": "Disabled", "value": "1=1", "selected": true},
+              {"text": "Regex Search", "value": "match(Body, '${advanced_search_pattern}')"}
+            ],
+            "current": {"text": "Disabled", "value": "1=1"}
+          }
+        ]
+      }
+    }

@@ -1,0 +1,257 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: alertingproviders.monitoring.azure.com
+spec:
+  group: monitoring.azure.com
+  names:
+    kind: AlertingProvider
+    plural: alertingproviders
+    singular: alertingprovider
+    shortNames:
+      - ap
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - type
+                - endpoint
+              properties:
+                # Provider type (grafana, alertmanager, webhook)
+                type:
+                  type: string
+                  enum:
+                    - grafana
+                    - alertmanager
+                    - webhook
+                  description: "Type of provider to use"
+
+                # Provider endpoint URL
+                endpoint:
+                  type: string
+                  description: "Base URL of the provider API (e.g., http://grafana.monitoring.svc:3000)"
+
+                # Authentication configuration
+                authentication:
+                  type: object
+                  properties:
+                    type:
+                      type: string
+                      enum:
+                        - token
+                        - basic
+                        - none
+                      default: token
+                      description: "Authentication type"
+
+                    # Token for bearer token auth
+                    tokenSecret:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                          default: "token"
+                      description: "Reference to secret containing bearer token"
+
+                    # Basic auth credentials
+                    basicAuth:
+                      type: object
+                      properties:
+                        username:
+                          type: string
+                        passwordSecret:
+                          type: object
+                          properties:
+                            name:
+                              type: string
+                            key:
+                              type: string
+                              default: "password"
+
+                # TLS configuration
+                tls:
+                  type: object
+                  properties:
+                    insecureSkipVerify:
+                      type: boolean
+                      default: false
+                      description: "Skip TLS certificate verification (not recommended for production)"
+
+                    caCertSecret:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                          default: "ca.crt"
+                      description: "Reference to secret containing CA certificate"
+
+                    clientCertSecret:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        certKey:
+                          type: string
+                          default: "tls.crt"
+                        keyKey:
+                          type: string
+                          default: "tls.key"
+                      description: "Reference to secret containing client certificate and key"
+
+                # Provider-specific settings
+                settings:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                  description: "Provider-specific configuration settings"
+
+                # Set this provider as default
+                default:
+                  type: boolean
+                  default: false
+                  description: "Set this provider as the default for the namespace"
+
+            status:
+              type: object
+              properties:
+                # Connection state
+                state:
+                  type: string
+                  enum:
+                    - ready
+                    - error
+                    - pending
+                  description: "Connection state"
+
+                # Last health check time
+                lastHealthCheck:
+                  type: string
+                  format: date-time
+
+                # Health check status
+                healthy:
+                  type: boolean
+
+                # Error message if unhealthy
+                message:
+                  type: string
+
+                # Provider capabilities
+                capabilities:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - alerting
+                      - dashboards
+                      - notifications
+                      - visualization
+                      - silences
+                      - routing
+                      - templating
+                      - multi-tenancy
+                  description: "Capabilities supported by this provider"
+
+                # Provider version info
+                version:
+                  type: string
+
+      additionalPrinterColumns:
+        - name: Type
+          type: string
+          jsonPath: .spec.type
+        - name: Endpoint
+          type: string
+          jsonPath: .spec.endpoint
+        - name: State
+          type: string
+          jsonPath: .status.state
+        - name: Healthy
+          type: boolean
+          jsonPath: .status.healthy
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+
+---
+# Example: Grafana Provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  type: grafana
+  endpoint: http://grafana.monitoring.svc.cluster.local:3000
+  default: true
+  authentication:
+    type: token
+    tokenSecret:
+      name: grafana-api-key
+      key: api-key
+
+---
+# Example: Alertmanager Provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  type: alertmanager
+  endpoint: http://alertmanager.monitoring.svc.cluster.local:9093
+  authentication:
+    type: none
+
+---
+# Example: Custom Webhook Provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: custom-webhook
+  namespace: monitoring
+spec:
+  type: webhook
+  endpoint: https://custom-alerting.example.com
+  authentication:
+    type: token
+    tokenSecret:
+      name: webhook-credentials
+      key: token
+  tls:
+    caCertSecret:
+      name: webhook-ca
+      key: ca.crt
+  settings:
+    timeout: "30s"
+    retries: 3
+
+---
+# Example: Multi-cluster Grafana Provider
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: grafana-cloud
+  namespace: monitoring
+spec:
+  type: grafana
+  endpoint: https://myorg.grafana.net
+  authentication:
+    type: token
+    tokenSecret:
+      name: grafana-cloud-key
+      key: api-key
+  settings:
+    orgId: "12345"
+    folderUID: "azure-otel"

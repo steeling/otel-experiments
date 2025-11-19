@@ -1,0 +1,44 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: azure-otel-webhook
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: azure-otel-webhook
+rules:
+  # Read Collector, ScrapeConfig, Storage CRDs
+  - apiGroups: ["monitoring.azure.com"]
+    resources: ["collectors", "scrapeconfigs", "storages"]
+    verbs: ["get", "list", "watch"]
+
+  # Manage ConfigMaps (for Alloy config)
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+
+  # Read Secrets (for Storage credentials)
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+
+  # Read Services (for validation)
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: azure-otel-webhook
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: azure-otel-webhook
+subjects:
+  - kind: ServiceAccount
+    name: azure-otel-webhook
+    namespace: monitoring

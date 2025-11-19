@@ -1,0 +1,473 @@
+---
+# Alloy StatefulSet for cluster-wide collection
+# Receives traces, metrics via OTLP, Jaeger, Zipkin and exports to OTel Gateway
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-statefulset-config
+  namespace: monitoring
+data:
+  config.alloy: |
+    // ====================
+    // OTLP Receivers
+    // ====================
+
+    // OTLP gRPC receiver
+    otelcol.receiver.otlp "default" {
+      grpc {
+        endpoint = "0.0.0.0:4317"
+      }
+
+      http {
+        endpoint = "0.0.0.0:4318"
+      }
+
+      output {
+        metrics = [otelcol.processor.batch.default.input]
+        logs    = [otelcol.processor.batch.default.input]
+        traces  = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // ====================
+    // Jaeger Receivers
+    // ====================
+
+    otelcol.receiver.jaeger "default" {
+      protocols {
+        grpc {
+          endpoint = "0.0.0.0:14250"
+        }
+        thrift_http {
+          endpoint = "0.0.0.0:14268"
+        }
+        thrift_compact {
+          endpoint = "0.0.0.0:6831"
+        }
+        thrift_binary {
+          endpoint = "0.0.0.0:6832"
+        }
+      }
+
+      output {
+        traces = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // ====================
+    // Zipkin Receiver
+    // ====================
+
+    otelcol.receiver.zipkin "default" {
+      endpoint = "0.0.0.0:9411"
+
+      output {
+        traces = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // ====================
+    // Service Discovery for ServiceMonitors
+    // ====================
+
+    discovery.kubernetes "services" {
+      role = "service"
+    }
+
+    discovery.kubernetes "endpoints" {
+      role = "endpoints"
+    }
+
+    // Discover ServiceMonitors (Prometheus Operator compatible)
+    prometheus.operator.servicemonitors "default" {
+      forward_to = [prometheus.relabel.servicemonitors.receiver]
+    }
+
+    // Relabel ServiceMonitor targets
+    prometheus.relabel "servicemonitors" {
+      forward_to = [otelcol.receiver.prometheus.servicemonitors.receiver]
+
+      rule {
+        source_labels = ["__meta_kubernetes_service_name"]
+        target_label = "service"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label = "namespace"
+        action = "replace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "pod"
+        action = "replace"
+      }
+    }
+
+    // Scrape ServiceMonitor targets (disabled - requires newer Alloy version)
+    // prometheus.scrape "servicemonitors" {
+    //   targets = prometheus.relabel.servicemonitors.output
+    //   forward_to = [otelcol.receiver.prometheus.servicemonitors.receiver]
+    //   scrape_interval = "30s"
+    // }
+
+    // ====================
+    // Profiling Collection
+    // ====================
+
+    // Discover pods with pprof endpoints (via annotation)
+    discovery.relabel "pprof_pods" {
+      targets = discovery.kubernetes.services.targets
+
+      // Only keep pods with pyroscope.io/scrape annotation
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_pyroscope_io_scrape"]
+        regex = "true"
+        action = "keep"
+      }
+
+      // Set address from annotation or default
+      rule {
+        source_labels = ["__address__", "__meta_kubernetes_pod_annotation_pyroscope_io_port"]
+        regex = "([^:]+)(?::\\d+)?;(\\d+)"
+        replacement = "$1:$2"
+        target_label = "__address__"
+        action = "replace"
+      }
+
+      // Set service name from pod name
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "service_name"
+        action = "replace"
+      }
+
+      // Set namespace
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label = "namespace"
+        action = "replace"
+      }
+
+      // Set pod label
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "pod"
+        action = "replace"
+      }
+
+      // Set profile path from annotation or default
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_pyroscope_io_path"]
+        regex = "(.+)"
+        target_label = "__profile_path__"
+        action = "replace"
+      }
+    }
+
+    // Scrape pprof endpoints (disabled - requires newer Alloy version)
+    // pyroscope.scrape "pprof" {
+    //   targets = discovery.relabel.pprof_pods.output
+    //   forward_to = [pyroscope.write.default.receiver]
+    //   scrape_interval = "15s"
+    // }
+
+    // Export profiles to Pyroscope (disabled - requires newer Alloy version)
+    // pyroscope.write "default" {
+    //   endpoint {
+    //     url = "http://pyroscope.monitoring.svc.cluster.local:4040"
+    //   }
+    // }
+
+    // ====================
+    // OpenTelemetry Pipeline
+    // ====================
+
+    // Prometheus receiver for ServiceMonitor metrics
+    otelcol.receiver.prometheus "servicemonitors" {
+      output {
+        metrics = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    // Batch processor
+    otelcol.processor.batch "default" {
+      timeout = "10s"
+      send_batch_size = 1000
+
+      output {
+        metrics = [otelcol.processor.resourcedetection.default.input]
+        logs    = [otelcol.processor.resourcedetection.default.input]
+        traces  = [otelcol.processor.tail_sampling.default.input]
+      }
+    }
+
+    // Tail sampling for traces (sample after seeing full trace)
+    otelcol.processor.tail_sampling "default" {
+      // Sample 10% of traces
+      policy {
+        name = "probabilistic"
+        type = "probabilistic"
+        probabilistic {
+          sampling_percentage = 10
+        }
+      }
+
+      // Always sample errors
+      policy {
+        name = "errors"
+        type = "status_code"
+        status_code {
+          status_codes = ["ERROR"]
+        }
+      }
+
+      // Always sample slow traces (>1s)
+      policy {
+        name = "slow_traces"
+        type = "latency"
+        latency {
+          threshold_ms = 1000
+        }
+      }
+
+      output {
+        traces = [otelcol.processor.resourcedetection.default.input]
+      }
+    }
+
+    // Add resource detection
+    otelcol.processor.resourcedetection "default" {
+      detectors = ["env", "system"]
+
+      output {
+        metrics = [otelcol.processor.k8sattributes.default.input]
+        logs    = [otelcol.processor.k8sattributes.default.input]
+        traces  = [otelcol.processor.k8sattributes.default.input]
+      }
+    }
+
+    // Enrich with Kubernetes metadata
+    otelcol.processor.k8sattributes "default" {
+      extract {
+        metadata = ["k8s.namespace.name", "k8s.pod.name", "k8s.pod.uid", "k8s.deployment.name", "k8s.node.name"]
+      }
+
+      pod_association {
+        source {
+          from = "resource_attribute"
+          name = "k8s.pod.ip"
+        }
+      }
+
+      output {
+        metrics = [otelcol.exporter.otlphttp.default.input]
+        logs    = [otelcol.exporter.otlphttp.default.input]
+        traces  = [otelcol.exporter.otlphttp.default.input]
+      }
+    }
+
+    // Export to OTel Gateway
+    otelcol.exporter.otlphttp "default" {
+      client {
+        endpoint = "http://otel-gateway.monitoring.svc.cluster.local:4318"
+        tls {
+          insecure = true
+        }
+      }
+    }
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloy-statefulset
+  namespace: monitoring
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: alloy-statefulset
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - nodes/proxy
+      - services
+      - endpoints
+      - pods
+      - namespaces
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources:
+      - configmaps
+    verbs: ["get"]
+  - apiGroups: ["monitoring.coreos.com"]
+    resources:
+      - servicemonitors
+      - podmonitors
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: alloy-statefulset
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: alloy-statefulset
+subjects:
+  - kind: ServiceAccount
+    name: alloy-statefulset
+    namespace: monitoring
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alloy-statefulset
+  namespace: monitoring
+  labels:
+    app: alloy-statefulset
+spec:
+  selector:
+    app: alloy-statefulset
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+    - name: jaeger-grpc
+      port: 14250
+      targetPort: 14250
+      protocol: TCP
+    - name: jaeger-http
+      port: 14268
+      targetPort: 14268
+      protocol: TCP
+    - name: jaeger-compact
+      port: 6831
+      targetPort: 6831
+      protocol: UDP
+    - name: jaeger-binary
+      port: 6832
+      targetPort: 6832
+      protocol: UDP
+    - name: zipkin
+      port: 9411
+      targetPort: 9411
+      protocol: TCP
+    - name: metrics
+      port: 12345
+      targetPort: 12345
+      protocol: TCP
+  type: ClusterIP
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: alloy-statefulset
+  namespace: monitoring
+  labels:
+    app: alloy-statefulset
+spec:
+  serviceName: alloy-statefulset
+  replicas: 2
+  selector:
+    matchLabels:
+      app: alloy-statefulset
+  template:
+    metadata:
+      labels:
+        app: alloy-statefulset
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "12345"
+    spec:
+      serviceAccountName: alloy-statefulset
+      containers:
+        - name: alloy
+          image: grafana/alloy:v1.0.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - /etc/alloy/config.alloy
+            - --storage.path=/tmp/alloy
+            - --server.http.listen-addr=0.0.0.0:12345
+            - --cluster.enabled=true
+            - --cluster.join-addresses=alloy-statefulset-0.alloy-statefulset.monitoring.svc.cluster.local:12345,alloy-statefulset-1.alloy-statefulset.monitoring.svc.cluster.local:12345
+            - --stability.level=public-preview
+          ports:
+            - name: http-metrics
+              containerPort: 12345
+              protocol: TCP
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+            - name: otlp-http
+              containerPort: 4318
+              protocol: TCP
+            - name: jaeger-grpc
+              containerPort: 14250
+              protocol: TCP
+            - name: jaeger-http
+              containerPort: 14268
+              protocol: TCP
+            - name: jaeger-compact
+              containerPort: 6831
+              protocol: UDP
+            - name: jaeger-binary
+              containerPort: 6832
+              protocol: UDP
+            - name: zipkin
+              containerPort: 9411
+              protocol: TCP
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 12345
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 12345
+            initialDelaySeconds: 10
+            periodSeconds: 5
+      volumes:
+        - name: config
+          configMap:
+            name: alloy-statefulset-config

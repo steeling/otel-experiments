@@ -1,0 +1,168 @@
+# Scrape Configs for StatefulSet Collector
+# Cluster-wide discovery using API server
+
+---
+# Metrics: ServiceMonitor-based discovery
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: statefulset-servicemonitors
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: statefulset-collector
+    tier: statefulset
+
+  type: metrics
+  metrics:
+    discovery: servicemonitor
+    interval: 30s
+
+    serviceMonitor:
+      # Discover all ServiceMonitors with this label
+      selector:
+        matchLabels:
+          prometheus: enabled
+
+      # Look in all namespaces
+      namespaceSelector:
+        any: true
+
+      endpoints:
+        - port: metrics
+          interval: 30s
+          path: /metrics
+
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_service_name]
+              targetLabel: service
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+            - targetLabel: discovery_type
+              replacement: servicemonitor
+
+          metricRelabelConfigs:
+            # Keep only useful metrics
+            - sourceLabels: [__name__]
+              regex: (http_.*|grpc_.*|process_.*|go_.*)
+              action: keep
+
+---
+# Metrics: PodMonitor-based discovery
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: statefulset-podmonitors
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: statefulset-collector
+    tier: statefulset
+
+  type: metrics
+  metrics:
+    discovery: podmonitor
+    interval: 30s
+
+    podMonitor:
+      # Discover all PodMonitors with this label
+      selector:
+        matchLabels:
+          prometheus: enabled
+
+      # Look in all namespaces
+      namespaceSelector:
+        any: true
+
+      podMetricsEndpoints:
+        - port: metrics
+          interval: 30s
+
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+            - targetLabel: discovery_type
+              replacement: podmonitor
+
+---
+# Profiles: pprof HTTP endpoints (cluster-wide)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: statefulset-pprof-profiles
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: statefulset-collector
+    tier: statefulset
+
+  type: profiles
+  profiles:
+    discovery: http
+    interval: 60s
+
+    http:
+      # Profile pods with this label
+      selector:
+        matchLabels:
+          profile.pprof.io/enabled: "true"
+
+      # Look in all namespaces
+      namespaceSelector:
+        any: true
+
+      endpoints:
+        # CPU profile
+        - port: pprof
+          interval: 60s
+          path: /debug/pprof/profile
+          profileType: cpu
+          duration: 30s
+
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+            - targetLabel: profile_type
+              replacement: cpu
+
+        # Heap profile
+        - port: pprof
+          interval: 300s
+          path: /debug/pprof/heap
+          profileType: heap
+
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+            - targetLabel: profile_type
+              replacement: heap
+
+        # Goroutine profile
+        - port: pprof
+          interval: 120s
+          path: /debug/pprof/goroutine
+          profileType: goroutine
+
+          relabelConfigs:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+            - sourceLabels: [__meta_kubernetes_namespace]
+              targetLabel: namespace
+            - targetLabel: profile_type
+              replacement: goroutine
+
+      profileTypes:
+        - cpu
+        - heap
+        - goroutine
+        - mutex
+        - block
+        - allocs

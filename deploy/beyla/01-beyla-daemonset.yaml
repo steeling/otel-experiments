@@ -1,0 +1,208 @@
+# Grafana Beyla - eBPF Auto-Instrumentation
+# Automatically generates traces and metrics from applications without code changes
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: beyla
+  namespace: monitoring
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: beyla
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "nodes", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "daemonsets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: beyla
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: beyla
+subjects:
+  - kind: ServiceAccount
+    name: beyla
+    namespace: monitoring
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: beyla-config
+  namespace: monitoring
+data:
+  beyla-config.yaml: |
+    # Beyla Configuration
+
+    # Discovery - which apps to instrument
+    discovery:
+      services:
+        # Auto-discover all services in these namespaces
+        - namespace: default
+        - namespace: monitoring
+        - namespace: demo
+
+    # Attributes to add to all telemetry
+    attributes:
+      kubernetes:
+        enable: metadata  # Add k8s metadata (pod, namespace, etc.)
+
+    # OTEL Exporter - send traces to collector
+    otel_traces_export:
+      endpoint: http://alloy.monitoring.svc:4318
+      insecure: true
+      protocol: http/protobuf
+
+    # OTEL Metrics
+    otel_metrics_export:
+      endpoint: http://alloy.monitoring.svc:4318
+      insecure: true
+      protocol: http/protobuf
+
+    # Prometheus metrics (optional - for Beyla's own metrics)
+    prometheus_export:
+      port: 9090
+      path: /metrics
+
+    # Network settings
+    network:
+      enable: true
+      # Collect network-level metrics
+
+    # Routes - what HTTP endpoints to track
+    routes:
+      # Automatically detect routes
+      patterns:
+        - "GET /api/**"
+        - "POST /api/**"
+        - "PUT /api/**"
+        - "DELETE /api/**"
+      # Group similar paths
+      ignore_patterns:
+        - "**/health"
+        - "**/ready"
+
+    # Log level
+    log_level: info
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: beyla
+  namespace: monitoring
+  labels:
+    app: beyla
+spec:
+  selector:
+    matchLabels:
+      app: beyla
+  template:
+    metadata:
+      labels:
+        app: beyla
+    spec:
+      serviceAccountName: beyla
+      hostPID: true  # Required for eBPF
+      hostNetwork: true  # Required to see network traffic
+
+      containers:
+      - name: beyla
+        image: grafana/beyla:latest
+        imagePullPolicy: IfNotPresent
+
+        securityContext:
+          privileged: true  # Required for eBPF
+          runAsUser: 0
+          capabilities:
+            add:
+              - SYS_ADMIN
+              - SYS_RESOURCE
+              - SYS_PTRACE
+              - NET_ADMIN
+              - NET_RAW
+              - BPF
+              - PERFMON
+
+        env:
+        - name: BEYLA_CONFIG_PATH
+          value: /config/beyla-config.yaml
+        - name: BEYLA_PRINT_TRACES
+          value: "false"
+        - name: BEYLA_OPEN_PORT
+          value: "0"  # Auto-discover all ports
+        - name: KUBE_METADATA_ENABLE
+          value: "autodetect"
+        - name: OTEL_SERVICE_NAME
+          value: "beyla"
+
+        volumeMounts:
+        - name: config
+          mountPath: /config
+        - name: debugfs
+          mountPath: /sys/kernel/debug
+        - name: bpffs
+          mountPath: /sys/fs/bpf
+        - name: cgroup
+          mountPath: /sys/fs/cgroup
+
+        resources:
+          requests:
+            memory: 256Mi
+            cpu: 100m
+          limits:
+            memory: 512Mi
+            cpu: 500m
+
+        ports:
+        - containerPort: 9090
+          name: metrics
+          protocol: TCP
+
+      volumes:
+      - name: config
+        configMap:
+          name: beyla-config
+      - name: debugfs
+        hostPath:
+          path: /sys/kernel/debug
+      - name: bpffs
+        hostPath:
+          path: /sys/fs/bpf
+      - name: cgroup
+        hostPath:
+          path: /sys/fs/cgroup
+
+      tolerations:
+      - operator: Exists
+        effect: NoSchedule
+      - operator: Exists
+        effect: NoExecute
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: beyla
+  namespace: monitoring
+  labels:
+    app: beyla
+spec:
+  selector:
+    app: beyla
+  ports:
+  - name: metrics
+    port: 9090
+    targetPort: 9090
+  type: ClusterIP

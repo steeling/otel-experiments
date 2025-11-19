@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: azure-otel-webhook
+  namespace: monitoring
+  labels:
+    app: azure-otel-webhook
+spec:
+  type: ClusterIP
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: 8443
+      protocol: TCP
+  selector:
+    app: azure-otel-webhook

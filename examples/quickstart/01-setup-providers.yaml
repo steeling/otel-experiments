@@ -1,0 +1,80 @@
+# ==========================================
+# Step 1: Setup Providers
+# ==========================================
+# This is ALL the user needs to get started!
+# Platform provisions everything else automatically.
+
+---
+# Storage Provider: Azure-managed ClickHouse
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: managed-clickhouse
+  namespace: monitoring
+spec:
+  # What type of storage
+  type: clickhouse
+
+  # Mark as default (all alerts use this unless specified)
+  default: true
+
+  # Azure-managed (platform provisions this automatically)
+  managed:
+    enabled: true
+    tier: standard        # basic | standard | premium
+    region: eastus        # Azure region
+    retention: 30d        # Keep data for 30 days
+    highAvailability: false
+
+  # Database configuration
+  database:
+    name: otel
+
+  # What signals this storage handles
+  signals:
+    - metrics
+    - logs
+    - traces
+
+---
+# Alerting Provider: Azure-managed Grafana
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertingProvider
+metadata:
+  name: managed-grafana
+  namespace: monitoring
+spec:
+  # What type of alerting
+  type: grafana
+
+  # Mark as default
+  default: true
+
+  # Azure-managed (platform provisions this automatically)
+  managed:
+    enabled: true
+    tier: standard
+    region: eastus
+
+  # Platform auto-creates:
+  # - Grafana instance
+  # - API keys for controller
+  # - Datasource pointing to ClickHouse
+  # - Folders for alerts
+  # - Default dashboards
+
+---
+# THAT'S IT!
+# Platform now provisions:
+# ✓ ClickHouse cluster with OTEL schema
+# ✓ Grafana instance with unified alerting
+# ✓ Collectors configured to send to ClickHouse
+# ✓ Datasource connection from Grafana to ClickHouse
+# ✓ Service accounts and API keys
+# ✓ Network connectivity
+
+# Wait 30-60 seconds, then check status:
+# kubectl get storageprovider managed-clickhouse
+# kubectl get alertingprovider managed-grafana
+
+# Both should show STATE=ready when provisioning completes

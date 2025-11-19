@@ -1,0 +1,405 @@
+# NotificationPolicy CRD - Defines alert routing and grouping
+# Part of the Azure OTel monitoring platform
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: team-payments-policy
+  namespace: monitoring
+spec:
+  # ==========================================
+  # Matching Configuration
+  # ==========================================
+  # Match alerts by labels
+  matchers:
+    - label: team
+      operator: =  # = | != | =~ (regex) | !~ (not regex)
+      value: payments
+
+  # ==========================================
+  # Grouping Configuration
+  # ==========================================
+  # Group alerts by these labels
+  groupBy:
+    - service      # Group by service
+    - severity     # And severity
+    - alertname    # And alert name
+
+  # Use ... to group by all labels (discouraged)
+  # groupBy: ['...']
+
+  # ==========================================
+  # Timing Configuration
+  # ==========================================
+  # Wait this long before sending first notification
+  # (allows grouping of alerts that fire together)
+  groupWait: 30s
+
+  # Wait this long before sending notification about new alerts
+  # added to an already-firing group
+  groupInterval: 5m
+
+  # How often to repeat notifications for ongoing alerts
+  repeatInterval: 4h
+
+  # ==========================================
+  # Receivers Configuration
+  # ==========================================
+  # List of contact points to notify (in order)
+  receivers:
+    # Send to Slack
+    - contactPointRef:
+        name: slack-payments-team
+      # Optional: override for this receiver
+      continueOnError: true  # Continue to next receiver even if this fails
+
+    # Send critical alerts to PagerDuty
+    - contactPointRef:
+        name: pagerduty-payments
+      # Only send if severity is critical
+      matchers:
+        - label: severity
+          operator: =
+          value: critical
+      continueOnError: false
+
+  # ==========================================
+  # Mute Timing (optional)
+  # ==========================================
+  # Don't send notifications during these times
+  muteTimings:
+    - name: business-hours-only
+      timeIntervals:
+        - times:
+            - startTime: "09:00"
+              endTime: "17:00"
+          weekdays: ['monday:friday']
+          months: ['january:december']
+
+---
+# ==========================================
+# Default Notification Policy (catch-all)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: default-policy
+  namespace: monitoring
+spec:
+  # Empty matchers = match all alerts
+  matchers: []
+
+  groupBy:
+    - alertname
+    - service
+
+  groupWait: 30s
+  groupInterval: 5m
+  repeatInterval: 12h
+
+  receivers:
+    - contactPointRef:
+        name: slack-default-channel
+
+---
+# ==========================================
+# Specific Service Policy (nested)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: payment-service-critical
+  namespace: monitoring
+spec:
+  # Match critical alerts from payment service
+  matchers:
+    - label: service
+      operator: =
+      value: payment-service
+    - label: severity
+      operator: =
+      value: critical
+
+  groupBy:
+    - alertname
+
+  # Faster notifications for critical
+  groupWait: 10s
+  groupInterval: 2m
+  repeatInterval: 1h
+
+  receivers:
+    # Immediate PagerDuty for critical
+    - contactPointRef:
+        name: pagerduty-payments
+
+    # Also notify Slack
+    - contactPointRef:
+        name: slack-payments-team
+
+    # Email as backup
+    - contactPointRef:
+        name: email-sre-team
+
+  # ==========================================
+  # Nested Policies (more specific routing)
+  # ==========================================
+  nestedPolicies:
+    # Even more specific: payment-service database errors
+    - matchers:
+        - label: alertname
+          operator: =
+          value: database-errors
+      receivers:
+        - contactPointRef:
+            name: slack-database-team
+        - contactPointRef:
+            name: pagerduty-database
+
+    # payment-service latency issues
+    - matchers:
+        - label: alertname
+          operator: =~
+          value: ".*latency.*"
+      receivers:
+        - contactPointRef:
+            name: slack-performance-team
+
+---
+# ==========================================
+# Regex-based Routing
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: database-alerts
+  namespace: monitoring
+spec:
+  # Match any alert with "database" in the name
+  matchers:
+    - label: alertname
+      operator: =~  # Regex match
+      value: ".*database.*"
+
+  groupBy:
+    - service
+    - alertname
+
+  groupWait: 1m
+  groupInterval: 5m
+  repeatInterval: 6h
+
+  receivers:
+    - contactPointRef:
+        name: slack-database-team
+    - contactPointRef:
+        name: pagerduty-database
+      matchers:
+        - label: severity
+          operator: =
+          value: critical
+
+---
+# ==========================================
+# Multi-Team Policy (OR logic)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: platform-teams
+  namespace: monitoring
+spec:
+  # This uses OR logic - matches if ANY matcher matches
+  # (Multiple matchers in spec.matchers use AND logic,
+  #  but you can create multiple policies for OR)
+  matchers:
+    - label: team
+      operator: =~
+      value: "platform|infrastructure|sre"
+
+  groupBy:
+    - team
+    - service
+
+  groupWait: 30s
+  groupInterval: 5m
+  repeatInterval: 4h
+
+  receivers:
+    - contactPointRef:
+        name: slack-platform-team
+    - contactPointRef:
+        name: pagerduty-platform
+      matchers:
+        - label: severity
+          operator: =
+          value: critical
+
+---
+# ==========================================
+# Time-based Routing
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: after-hours-critical
+  namespace: monitoring
+spec:
+  matchers:
+    - label: severity
+      operator: =
+      value: critical
+
+  groupBy:
+    - alertname
+
+  groupWait: 0s  # Immediate for critical
+  groupInterval: 1m
+  repeatInterval: 30m
+
+  receivers:
+    # During business hours: Slack only
+    - contactPointRef:
+        name: slack-oncall
+      muteTimings:
+        - name: after-hours
+          timeIntervals:
+            - times:
+                - startTime: "18:00"
+                  endTime: "09:00"
+              weekdays: ['monday:friday']
+            - weekdays: ['saturday', 'sunday']  # All day weekends
+
+    # After hours: PagerDuty
+    - contactPointRef:
+        name: pagerduty-oncall
+      muteTimings:
+        - name: business-hours
+          timeIntervals:
+            - times:
+                - startTime: "09:00"
+                  endTime: "18:00"
+              weekdays: ['monday:friday']
+
+---
+# ==========================================
+# Environment-based Routing
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: production-alerts
+  namespace: monitoring
+spec:
+  matchers:
+    - label: environment
+      operator: =
+      value: production
+
+  groupBy:
+    - service
+    - severity
+
+  groupWait: 15s
+  groupInterval: 3m
+  repeatInterval: 2h
+
+  receivers:
+    # All production alerts to main channel
+    - contactPointRef:
+        name: slack-production-alerts
+
+    # Critical to PagerDuty
+    - contactPointRef:
+        name: pagerduty-production
+      matchers:
+        - label: severity
+          operator: =
+          value: critical
+
+    # Warnings to email (less urgent)
+    - contactPointRef:
+        name: email-production-team
+      matchers:
+        - label: severity
+          operator: =
+          value: warning
+      continueOnError: true
+
+---
+# ==========================================
+# Signal Type Routing
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: signal-type-routing
+  namespace: monitoring
+spec:
+  groupBy:
+    - signal_type
+    - service
+
+  # Route based on what type of signal triggered the alert
+  nestedPolicies:
+    # Log-based alerts
+    - matchers:
+        - label: signal_type
+          operator: =
+          value: logs
+      receivers:
+        - contactPointRef:
+            name: slack-logs-team
+
+    # Trace-based alerts (performance)
+    - matchers:
+        - label: signal_type
+          operator: =
+          value: traces
+      receivers:
+        - contactPointRef:
+            name: slack-performance-team
+
+    # Profile-based alerts (resource usage)
+    - matchers:
+        - label: signal_type
+          operator: =
+          value: profiles
+      receivers:
+        - contactPointRef:
+            name: slack-platform-team
+
+    # Metric-based alerts
+    - matchers:
+        - label: signal_type
+          operator: =
+          value: metrics
+      receivers:
+        - contactPointRef:
+            name: slack-monitoring-team
+
+  # ==========================================
+  # Provider Configuration
+  # ==========================================
+  # Optional: specify which alerting provider to use for this notification policy
+  # If not specified, uses the default provider in the namespace
+  alertingProviderRef:
+    name: grafana  # Name of AlertingProvider CRD (e.g., grafana, alertmanager)
+
+# ==========================================
+# Status (populated by controller)
+# ==========================================
+status:
+  phase: Active  # Pending | Active | Failed
+
+  # UID in Grafana
+  grafanaUID: "policy-123"
+
+  # Number of alerts currently routed by this policy
+  matchedAlerts: 15
+
+  # Last update time
+  lastUpdated: "2024-01-15T10:00:00Z"
+
+  # Error message if failed
+  message: ""

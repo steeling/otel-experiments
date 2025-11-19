@@ -1,0 +1,249 @@
+# ==========================================
+# Step 5: Scrape Configs (Optional)
+# ==========================================
+# Configure Prometheus-style scraping for apps that expose /metrics
+
+---
+# Scrape Config: Kubernetes Pods with prometheus.io annotations
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: kubernetes-pods
+  namespace: monitoring
+spec:
+  # Which collector handles this
+  collectorRef:
+    name: node-collectors
+
+  type: metrics
+
+  metrics:
+    # Auto-discover pods with annotations
+    discovery: annotations
+
+    interval: 30s
+    scrapeTimeout: 10s
+
+    # Look for these annotations on pods:
+    # prometheus.io/scrape: "true"
+    # prometheus.io/port: "8080"
+    # prometheus.io/path: "/metrics"
+    annotations:
+      # Selector for pods to scrape
+      namespaceSelector:
+        matchNames:
+          - default
+          - production
+          - monitoring
+
+      # Scrape pods with prometheus.io/scrape=true
+      annotationSelector:
+        prometheus.io/scrape: "true"
+
+      # Default values
+      defaults:
+        port: "8080"
+        path: "/metrics"
+        scheme: "http"
+
+---
+# Scrape Config: Kubernetes Services (ServiceMonitor-style)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: kubernetes-services
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: node-collectors
+
+  type: metrics
+
+  metrics:
+    discovery: servicemonitor
+
+    jobName: kubernetes-services
+    interval: 30s
+    scrapeTimeout: 10s
+
+    # ServiceMonitor configuration
+    serviceMonitor:
+      # Scrape services with label app=payment-service
+      selector:
+        matchLabels:
+          scrape: "true"
+
+      namespaceSelector:
+        matchNames:
+          - production
+
+      endpoints:
+        - port: metrics  # Port named "metrics"
+          path: /metrics
+          interval: 30s
+
+---
+# Scrape Config: Node Exporters
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: node-exporters
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: node-collectors
+
+  type: metrics
+
+  metrics:
+    discovery: kubernetes
+
+    jobName: node-exporter
+    interval: 30s
+
+    kubernetes:
+      # Scrape node-exporter DaemonSet
+      role: pod
+
+      namespaces:
+        names:
+          - monitoring
+
+      selectors:
+        - role: pod
+          label: app=node-exporter
+
+---
+# Scrape Config: Kubelet metrics
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: kubelet
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: node-collectors
+
+  type: metrics
+
+  metrics:
+    discovery: kubelet
+
+    jobName: kubelet
+    interval: 30s
+
+    kubelet:
+      # Scrape kubelet metrics
+      endpoints:
+        - /metrics
+        - /metrics/cadvisor
+        - /metrics/probes
+
+      # TLS configuration
+      tls:
+        insecureSkipVerify: true
+        caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+---
+# Scrape Config: API Server
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: apiserver
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: node-collectors
+
+  type: metrics
+
+  metrics:
+    discovery: static
+
+    jobName: kubernetes-apiserver
+    interval: 30s
+
+    static:
+      targets:
+        - target: kubernetes.default.svc:443
+          labels:
+            job: apiserver
+
+      tls:
+        caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+---
+# Example: Application exposing Prometheus metrics
+# This shows what your app needs to do:
+
+# Deployment with prometheus.io annotations:
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-service
+  namespace: production
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: payment-service
+  template:
+    metadata:
+      labels:
+        app: payment-service
+      annotations:
+        # Enable scraping
+        prometheus.io/scrape: "true"
+        # Port where metrics are exposed
+        prometheus.io/port: "8080"
+        # Metrics path (default: /metrics)
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: app
+          image: myapp:latest
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 8080
+          # App must expose metrics at http://localhost:8080/metrics
+
+---
+# Service with scrape label:
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-service
+  namespace: production
+  labels:
+    app: payment-service
+    scrape: "true"  # ← Picked up by kubernetes-services scrape config
+spec:
+  selector:
+    app: payment-service
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: metrics  # ← Picked up by servicemonitor endpoints
+      port: 8080
+      targetPort: 8080
+
+---
+# Platform automatically:
+# ✓ Discovers pods/services with annotations
+# ✓ Scrapes /metrics endpoints
+# ✓ Adds Kubernetes labels (namespace, pod, node)
+# ✓ Sends metrics to ClickHouse via collectors
+
+# Check scrape targets:
+# kubectl exec -it daemonset/alloy -- /bin/alloy-ctl targets
+
+# Verify metrics in ClickHouse:
+# kubectl exec -it clickhouse-0 -- clickhouse-client -q "SELECT DISTINCT MetricName FROM otel.otel_metrics_sum LIMIT 10"

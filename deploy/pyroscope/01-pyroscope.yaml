@@ -1,0 +1,147 @@
+---
+# Pyroscope Server for Profile Storage
+# Stores continuous profiling data from Alloy collectors
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pyroscope-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    # Pyroscope server configuration
+    log-level: info
+
+    # Storage configuration
+    storage:
+      path: /var/lib/pyroscope
+
+    # Retention
+    retention: 168h  # 7 days
+
+    # Server configuration
+    server:
+      http-listen-address: :4040
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pyroscope-data
+  namespace: monitoring
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pyroscope
+  namespace: monitoring
+  labels:
+    app: pyroscope
+spec:
+  serviceName: pyroscope
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pyroscope
+  template:
+    metadata:
+      labels:
+        app: pyroscope
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "4040"
+    spec:
+      containers:
+        - name: pyroscope
+          image: grafana/pyroscope:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - server
+          ports:
+            - name: http
+              containerPort: 4040
+              protocol: TCP
+          env:
+            - name: PYROSCOPE_LOG_LEVEL
+              value: "info"
+            - name: PYROSCOPE_STORAGE_PATH
+              value: "/var/lib/pyroscope"
+            - name: PYROSCOPE_RETENTION
+              value: "168h"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/pyroscope
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: 4040
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 4040
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: pyroscope-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pyroscope
+  namespace: monitoring
+  labels:
+    app: pyroscope
+spec:
+  selector:
+    app: pyroscope
+  ports:
+    - name: http
+      port: 4040
+      targetPort: 4040
+      protocol: TCP
+  type: ClusterIP
+
+---
+# ServiceMonitor for monitoring Pyroscope itself
+# NOTE: ServiceMonitor requires Prometheus Operator CRDs to be installed.
+# This is optional - Pyroscope will work without it. To enable ServiceMonitor support,
+# install Prometheus Operator first, then uncomment the resource below.
+#
+# apiVersion: monitoring.coreos.com/v1
+# kind: ServiceMonitor
+# metadata:
+#   name: pyroscope
+#   namespace: monitoring
+#   labels:
+#     app: pyroscope
+# spec:
+#   selector:
+#     matchLabels:
+#       app: pyroscope
+#   endpoints:
+#     - port: http
+#       interval: 30s
+#       path: /metrics

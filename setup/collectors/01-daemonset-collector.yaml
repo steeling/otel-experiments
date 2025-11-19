@@ -1,0 +1,159 @@
+# DaemonSet Collector - Node-local collection
+# Collects logs and annotation-based metrics without API server calls
+
+apiVersion: monitoring.azure.com/v1alpha1
+kind: Collector
+metadata:
+  name: daemonset-collector
+  namespace: monitoring
+spec:
+  mode: daemonset
+
+  daemonset:
+    enabled: true
+
+    # Resources
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+    # Run on all nodes
+    tolerations:
+      - operator: Exists
+
+    # Volume mounts for logs
+    volumeMounts:
+      - name: varlog
+        mountPath: /var/log
+        readOnly: true
+      - name: varlibdockercontainers
+        mountPath: /var/lib/docker/containers
+        readOnly: true
+
+    # For Beyla eBPF profiling
+    hostNetwork: true
+    hostPID: true
+
+    # Security context
+    securityContext:
+      runAsUser: 0
+      privileged: true
+
+  # Receivers (for traces pushed to daemonset)
+  receivers:
+    otlp:
+      grpc:
+        enabled: true
+        endpoint: "0.0.0.0:4317"
+      http:
+        enabled: true
+        endpoint: "0.0.0.0:4318"
+
+  # Processors
+  processors:
+    global:
+      - name: batch
+        type: batch
+        config:
+          timeout: 10s
+          send_batch_size: 1024
+
+      - name: k8sattributes
+        type: k8sattributes
+        config:
+          auth_type: serviceAccount
+          passthrough: false
+          extract:
+            metadata:
+              - k8s.pod.name
+              - k8s.pod.uid
+              - k8s.namespace.name
+              - k8s.node.name
+            labels:
+              - tag_name: app
+                key: app
+                from: pod
+
+      - name: resource
+        type: resource
+        config:
+          attributes:
+            - key: cluster
+              value: demo-cluster
+              action: insert
+
+    logs:
+      - name: filter
+        type: filter
+        config:
+          logs:
+            exclude:
+              match_type: regexp
+              bodies:
+                - ".*health.*"
+                - ".*probe.*"
+
+  # Exporters - Send to ClickHouse
+  exporters:
+    - name: clickhouse
+      type: otlphttp
+      endpoint: http://clickhouse.clickhouse.svc.cluster.local:8123
+      signals:
+        - metrics
+        - logs
+        - traces
+
+---
+# RBAC for daemonset collector
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: daemonset-collector
+  namespace: monitoring
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: daemonset-collector
+rules:
+  # For kubelet discovery (node-local metrics)
+  - apiGroups: [""]
+    resources:
+      - nodes/metrics
+      - nodes/stats
+      - nodes/proxy
+    verbs: ["get", "list"]
+
+  # For pod logs collection
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - namespaces
+    verbs: ["get", "list", "watch"]
+
+  # For k8sattributes processor
+  - apiGroups: [""]
+    resources:
+      - pods
+      - nodes
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: daemonset-collector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: daemonset-collector
+subjects:
+  - kind: ServiceAccount
+    name: daemonset-collector
+    namespace: monitoring

@@ -1,0 +1,755 @@
+---
+# Correlation and Analytics Dashboards
+# Trace analytics and unified observability across all signals
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-correlation
+  namespace: monitoring
+data:
+  trace-analytics.json: |
+    {
+      "title": "Azure OTel - Trace Analytics",
+      "uid": "azure-otel-trace-analytics",
+      "tags": ["azure-otel", "traces", "analytics"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "Service Map",
+          "type": "nodeGraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['service.name'] as source, SpanAttributes['peer.service'] as target, count() as requests, avg(Duration) / 1000000 as avg_latency_ms, countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces WHERE SpanAttributes['peer.service'] != '' AND Timestamp >= now() - INTERVAL ${time_range_trace} ${service_filter_trace} GROUP BY source, target HAVING requests > ${min_request_count}",
+            "format": 1
+          }],
+          "description": "Visual map of service dependencies based on actual trace data"
+        },
+        {
+          "id": 2,
+          "title": "Request Rate by Service",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${trace_interval}) as time, ResourceAttributes['service.name'] as service, count(DISTINCT TraceId) as requests FROM otel.otel_traces WHERE ParentSpanId = '' AND time >= now() - INTERVAL ${time_range_trace} ${service_filter_trace} GROUP BY time, service ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10, "lineWidth": 2},
+              "unit": "reqps"
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "Latency Heatmap",
+          "type": "heatmap",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${trace_interval}) as time, Duration / 1000000 as latency_ms FROM otel.otel_traces WHERE ParentSpanId = '' ${service_filter_trace} AND time >= now() - INTERVAL ${time_range_trace}",
+            "format": 1
+          }],
+          "options": {
+            "calculate": true,
+            "color": {
+              "mode": "scheme",
+              "scheme": "Spectral"
+            }
+          }
+        },
+        {
+          "id": 4,
+          "title": "Trace Latency Distribution",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${trace_interval}) as time, quantile(0.50)(Duration) / 1000000 as p50, quantile(0.90)(Duration) / 1000000 as p90, quantile(0.95)(Duration) / 1000000 as p95, quantile(0.99)(Duration) / 1000000 as p99 FROM otel.otel_traces WHERE ParentSpanId = '' ${service_filter_trace} AND time >= now() - INTERVAL ${time_range_trace} GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 0, "lineWidth": 2},
+              "unit": "ms"
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byName", "options": "p99"},
+                "properties": [{"id": "custom.lineWidth", "value": 3}]
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "title": "Error Rate by Service",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${trace_interval}) as time, ResourceAttributes['service.name'] as service, countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces WHERE ParentSpanId = '' AND time >= now() - INTERVAL ${time_range_trace} ${service_filter_trace} GROUP BY time, service ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 20},
+              "unit": "percent",
+              "min": 0,
+              "max": 100
+            }
+          }
+        },
+        {
+          "id": 6,
+          "title": "Slowest Operations (P95)",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 28},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT SpanName, ResourceAttributes['service.name'] as service, quantile(0.50)(Duration) / 1000000 as p50_ms, quantile(0.95)(Duration) / 1000000 as p95_ms, quantile(0.99)(Duration) / 1000000 as p99_ms, count() as count, countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces WHERE ${service_filter_trace} AND Timestamp >= now() - INTERVAL ${time_range_trace} GROUP BY SpanName, service HAVING count > ${min_span_count} ORDER BY p95_ms DESC LIMIT 25",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "SpanName": "Operation",
+                "service": "Service",
+                "p50_ms": "P50 (ms)",
+                "p95_ms": "P95 (ms)",
+                "p99_ms": "P99 (ms)",
+                "count": "Count",
+                "error_rate": "Error %"
+              }
+            }
+          }]
+        },
+        {
+          "id": 7,
+          "title": "Most Frequent Operations",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 28},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT SpanName, ResourceAttributes['service.name'] as service, count() as count, avg(Duration) / 1000000 as avg_ms, countIf(StatusCode = 'STATUS_CODE_ERROR') as errors FROM otel.otel_traces WHERE ${service_filter_trace} AND Timestamp >= now() - INTERVAL ${time_range_trace} GROUP BY SpanName, service ORDER BY count DESC LIMIT 25",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "SpanName": "Operation",
+                "service": "Service",
+                "count": "Count",
+                "avg_ms": "Avg (ms)",
+                "errors": "Errors"
+              }
+            }
+          }]
+        },
+        {
+          "id": 8,
+          "title": "Trace Detail Explorer",
+          "type": "table",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 38},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT Timestamp, TraceId, SpanId, ParentSpanId, SpanName, ResourceAttributes['service.name'] as service, Duration / 1000000 as duration_ms, StatusCode, StatusMessage, SpanAttributes FROM otel.otel_traces WHERE ${trace_detail_filter} AND Timestamp >= now() - INTERVAL ${time_range_trace} ORDER BY ${trace_detail_order} LIMIT ${trace_detail_limit}",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "Timestamp": "Time",
+                "TraceId": "Trace ID",
+                "SpanId": "Span ID",
+                "ParentSpanId": "Parent",
+                "SpanName": "Operation",
+                "service": "Service",
+                "duration_ms": "Duration (ms)",
+                "StatusCode": "Status",
+                "StatusMessage": "Error"
+              }
+            }
+          }]
+        },
+        {
+          "id": 9,
+          "title": "Service Dependencies Graph",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 50},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT ResourceAttributes['service.name'] as caller, SpanAttributes['peer.service'] as callee, count() as calls, avg(Duration) / 1000000 as avg_latency_ms, quantile(0.95)(Duration) / 1000000 as p95_latency_ms, countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces WHERE SpanAttributes['peer.service'] != '' AND Timestamp >= now() - INTERVAL ${time_range_trace} ${service_filter_trace} GROUP BY caller, callee ORDER BY calls DESC LIMIT 50",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "caller": "Caller Service",
+                "callee": "Callee Service",
+                "calls": "Calls",
+                "avg_latency_ms": "Avg Latency (ms)",
+                "p95_latency_ms": "P95 Latency (ms)",
+                "error_rate": "Error Rate %"
+              }
+            }
+          }]
+        },
+        {
+          "id": 10,
+          "title": "Span Attributes Distribution",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 50},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT arrayJoin(mapKeys(SpanAttributes)) as attribute_key, count() as occurrences, count(DISTINCT ResourceAttributes['service.name']) as services FROM otel.otel_traces WHERE ${service_filter_trace} AND Timestamp >= now() - INTERVAL ${time_range_trace} AND mapKeys(SpanAttributes) != [] GROUP BY attribute_key ORDER BY occurrences DESC LIMIT 50",
+            "format": 1
+          }],
+          "description": "Discover commonly used span attributes across services"
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "time_range_trace",
+            "type": "custom",
+            "label": "Time Range",
+            "options": [
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR", "selected": true},
+              {"text": "6 hours", "value": "6 HOUR"},
+              {"text": "24 hours", "value": "24 HOUR"},
+              {"text": "7 days", "value": "7 DAY"}
+            ],
+            "current": {"text": "1 hour", "value": "1 HOUR"}
+          },
+          {
+            "name": "trace_interval",
+            "type": "custom",
+            "label": "Interval",
+            "options": [
+              {"text": "30 seconds", "value": "30 SECOND"},
+              {"text": "1 minute", "value": "1 MINUTE", "selected": true},
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR"}
+            ],
+            "current": {"text": "1 minute", "value": "1 MINUTE"}
+          },
+          {
+            "name": "service_filter_trace",
+            "type": "custom",
+            "label": "Service Filter",
+            "options": [
+              {"text": "All Services", "value": "", "selected": true},
+              {"text": "Custom", "value": "AND ResourceAttributes['service.name'] LIKE '%${service_pattern_trace}%'"}
+            ],
+            "current": {"text": "All Services", "value": ""}
+          },
+          {
+            "name": "service_pattern_trace",
+            "type": "textbox",
+            "label": "Service Pattern",
+            "current": {"value": ""}
+          },
+          {
+            "name": "min_request_count",
+            "type": "custom",
+            "label": "Min Request Count",
+            "options": [
+              {"text": "1", "value": "1"},
+              {"text": "10", "value": "10", "selected": true},
+              {"text": "100", "value": "100"},
+              {"text": "1000", "value": "1000"}
+            ],
+            "current": {"text": "10", "value": "10"}
+          },
+          {
+            "name": "min_span_count",
+            "type": "custom",
+            "label": "Min Span Count",
+            "options": [
+              {"text": "1", "value": "1"},
+              {"text": "10", "value": "10", "selected": true},
+              {"text": "100", "value": "100"},
+              {"text": "1000", "value": "1000"}
+            ],
+            "current": {"text": "10", "value": "10"}
+          },
+          {
+            "name": "trace_detail_filter",
+            "type": "custom",
+            "label": "Detail Filter",
+            "options": [
+              {"text": "All", "value": "1=1", "selected": true},
+              {"text": "Root Spans Only", "value": "ParentSpanId = ''"},
+              {"text": "Errors Only", "value": "StatusCode = 'STATUS_CODE_ERROR'"},
+              {"text": "Slow Traces (>1s)", "value": "Duration > 1000000000"},
+              {"text": "By Trace ID", "value": "TraceId = '${trace_id_search}'"}
+            ],
+            "current": {"text": "All", "value": "1=1"}
+          },
+          {
+            "name": "trace_id_search",
+            "type": "textbox",
+            "label": "Trace ID",
+            "current": {"value": ""}
+          },
+          {
+            "name": "trace_detail_order",
+            "type": "custom",
+            "label": "Order By",
+            "options": [
+              {"text": "Time (newest)", "value": "Timestamp DESC", "selected": true},
+              {"text": "Time (oldest)", "value": "Timestamp ASC"},
+              {"text": "Duration (slowest)", "value": "Duration DESC"},
+              {"text": "Duration (fastest)", "value": "Duration ASC"}
+            ],
+            "current": {"text": "Time (newest)", "value": "Timestamp DESC"}
+          },
+          {
+            "name": "trace_detail_limit",
+            "type": "custom",
+            "label": "Detail Limit",
+            "options": [
+              {"text": "50", "value": "50"},
+              {"text": "100", "value": "100", "selected": true},
+              {"text": "500", "value": "500"},
+              {"text": "1000", "value": "1000"}
+            ],
+            "current": {"text": "100", "value": "100"}
+          }
+        ]
+      }
+    }
+
+  unified-observability.json: |
+    {
+      "title": "Azure OTel - Unified Observability",
+      "uid": "azure-otel-unified",
+      "tags": ["azure-otel", "unified", "correlation"],
+      "timezone": "browser",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "panels": [
+        {
+          "id": 1,
+          "title": "🎯 Service Health Score",
+          "type": "stat",
+          "gridPos": {"h": 6, "w": 8, "x": 0, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "WITH error_rate AS (SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as rate FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND Timestamp >= now() - INTERVAL ${unified_time_range}), latency_score AS (SELECT CASE WHEN quantile(0.95)(Duration) / 1000000 < 100 THEN 100 WHEN quantile(0.95)(Duration) / 1000000 < 500 THEN 80 WHEN quantile(0.95)(Duration) / 1000000 < 1000 THEN 60 ELSE 40 END as score FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND Timestamp >= now() - INTERVAL ${unified_time_range}) SELECT 100 - (SELECT rate FROM error_rate) * 0.6 + (SELECT score FROM latency_score) * 0.4 as health_score",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "unit": "percent",
+              "min": 0,
+              "max": 100,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "red"},
+                  {"value": 60, "color": "orange"},
+                  {"value": 80, "color": "yellow"},
+                  {"value": 95, "color": "green"}
+                ]
+              }
+            }
+          },
+          "options": {
+            "textMode": "value_and_name",
+            "graphMode": "area"
+          },
+          "description": "Combined metric based on error rate and latency"
+        },
+        {
+          "id": 2,
+          "title": "📊 Request Rate",
+          "type": "stat",
+          "gridPos": {"h": 6, "w": 8, "x": 8, "y": 0},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT count() / (${unified_time_range_seconds}) as rps FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND ParentSpanId = '' AND Timestamp >= now() - INTERVAL ${unified_time_range}",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "unit": "reqps"
+            }
+          },
+          "options": {
+            "textMode": "value_and_name",
+            "graphMode": "area"
+          }
+        },
+        {
+          "id": 3,
+          "title": "⚠️ Active Issues",
+          "type": "stat",
+          "gridPos": {"h": 6, "w": 8, "x": 16, "y": 0},
+          "targets": [
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count() as 'Error Logs' FROM otel.otel_logs WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND SeverityText IN ('ERROR', 'FATAL') AND Timestamp >= now() - INTERVAL ${unified_time_range}",
+              "format": 1,
+              "refId": "A"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT count() as 'Failed Traces' FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND StatusCode = 'STATUS_CODE_ERROR' AND Timestamp >= now() - INTERVAL ${unified_time_range}",
+              "format": 1,
+              "refId": "B"
+            }
+          ],
+          "options": {
+            "orientation": "horizontal",
+            "textMode": "value_and_name"
+          }
+        },
+        {
+          "id": 4,
+          "title": "📈 Golden Signals - Request Rate",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${unified_interval}) as time, count(DISTINCT TraceId) as requests FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND ParentSpanId = '' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 15, "lineWidth": 2},
+              "unit": "reqps"
+            }
+          }
+        },
+        {
+          "id": 5,
+          "title": "📈 Golden Signals - Error Rate",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 6},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${unified_interval}) as time, countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "thresholds"},
+              "custom": {"fillOpacity": 20},
+              "unit": "percent",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"value": null, "color": "green"},
+                  {"value": 1, "color": "yellow"},
+                  {"value": 5, "color": "red"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": 6,
+          "title": "📈 Golden Signals - Latency (P50, P95, P99)",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 14},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${unified_interval}) as time, quantile(0.50)(Duration) / 1000000 as p50, quantile(0.95)(Duration) / 1000000 as p95, quantile(0.99)(Duration) / 1000000 as p99 FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND ParentSpanId = '' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+            "format": 1
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 0, "lineWidth": 2},
+              "unit": "ms"
+            }
+          }
+        },
+        {
+          "id": 7,
+          "title": "📈 Golden Signals - Saturation (Resource Usage)",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 14},
+          "targets": [
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT toStartOfInterval(TimeUnix, INTERVAL ${unified_interval}) as time, avg(Value) as cpu FROM otel.otel_metrics_gauge WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND MetricName LIKE '%cpu%' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+              "format": 1,
+              "refId": "A"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT toStartOfInterval(TimeUnix, INTERVAL ${unified_interval}) as time, avg(Value) / 1024 / 1024 as memory_mb FROM otel.otel_metrics_gauge WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND MetricName LIKE '%memory%' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+              "format": 1,
+              "refId": "B"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10}
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byFrameRefID", "options": "A"},
+                "properties": [{"id": "unit", "value": "percent"}]
+              },
+              {
+                "matcher": {"id": "byFrameRefID", "options": "B"},
+                "properties": [{"id": "unit", "value": "MiB"}]
+              }
+            ]
+          }
+        },
+        {
+          "id": 8,
+          "title": "🔗 Correlated Events: Errors in Logs → Traces",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 22},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT l.Timestamp, l.TraceId, l.SpanId, l.SeverityText, l.Body, t.SpanName, t.Duration / 1000000 as trace_duration_ms, t.StatusCode, t.StatusMessage FROM otel.otel_logs l LEFT JOIN otel.otel_traces t ON l.TraceId = t.TraceId AND l.SpanId = t.SpanId WHERE l.ResourceAttributes['service.name'] LIKE '%${service_name}%' AND l.SeverityText IN ('ERROR', 'FATAL') AND l.TraceId != '' AND l.Timestamp >= now() - INTERVAL ${unified_time_range} ORDER BY l.Timestamp DESC LIMIT 50",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "Timestamp": "Time",
+                "TraceId": "Trace ID",
+                "SpanId": "Span ID",
+                "SeverityText": "Log Level",
+                "Body": "Error Message",
+                "SpanName": "Operation",
+                "trace_duration_ms": "Duration (ms)",
+                "StatusCode": "Trace Status",
+                "StatusMessage": "Trace Error"
+              }
+            }
+          }],
+          "description": "Error logs correlated with their traces for full context"
+        },
+        {
+          "id": 9,
+          "title": "🔥 Profiling Hotspots",
+          "type": "flamegraph",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 32},
+          "targets": [{
+            "datasource": {"type": "grafana-pyroscope-datasource", "uid": "Pyroscope"},
+            "profileTypeId": "${profile_type_unified}",
+            "queryType": "profile",
+            "labelSelector": "{service_name=~\".*${service_name}.*\"}"
+          }],
+          "description": "CPU/Memory hotspots for selected service"
+        },
+        {
+          "id": 10,
+          "title": "📊 Multi-Signal Timeline",
+          "type": "timeseries",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 44},
+          "targets": [
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${unified_interval}) as time, count() as 'Error Logs' FROM otel.otel_logs WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND SeverityText IN ('ERROR', 'FATAL') AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+              "format": 1,
+              "refId": "A"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT toStartOfInterval(Timestamp, INTERVAL ${unified_interval}) as time, countIf(StatusCode = 'STATUS_CODE_ERROR') as 'Failed Requests' FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+              "format": 1,
+              "refId": "B"
+            },
+            {
+              "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+              "rawSql": "SELECT toStartOfInterval(TimeUnix, INTERVAL ${unified_interval}) as time, count(DISTINCT ResourceAttributes['k8s.pod.name']) as 'Active Pods' FROM otel.otel_metrics_gauge WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND time >= now() - INTERVAL ${unified_time_range} GROUP BY time ORDER BY time",
+              "format": 1,
+              "refId": "C"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {"mode": "palette-classic"},
+              "custom": {"fillOpacity": 10, "lineWidth": 2}
+            },
+            "overrides": [
+              {
+                "matcher": {"id": "byFrameRefID", "options": "A"},
+                "properties": [
+                  {"id": "color", "value": {"fixedColor": "red", "mode": "fixed"}},
+                  {"id": "custom.fillOpacity", "value": 30}
+                ]
+              },
+              {
+                "matcher": {"id": "byFrameRefID", "options": "B"},
+                "properties": [
+                  {"id": "color", "value": {"fixedColor": "orange", "mode": "fixed"}}
+                ]
+              }
+            ]
+          },
+          "description": "Overlay of error logs, failed traces, and pod count over time"
+        },
+        {
+          "id": 11,
+          "title": "🔍 Anomaly Detection - Latency Spikes",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 54},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "WITH avg_duration AS (SELECT avg(Duration) as baseline FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND Timestamp >= now() - INTERVAL ${unified_time_range}) SELECT Timestamp, TraceId, SpanName, Duration / 1000000 as duration_ms, (SELECT baseline FROM avg_duration) / 1000000 as baseline_ms, (Duration / (SELECT baseline FROM avg_duration)) as spike_factor FROM otel.otel_traces WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND Duration > (SELECT baseline * ${anomaly_threshold} FROM avg_duration) AND Timestamp >= now() - INTERVAL ${unified_time_range} ORDER BY Duration DESC LIMIT 20",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "Timestamp": "Time",
+                "TraceId": "Trace ID",
+                "SpanName": "Operation",
+                "duration_ms": "Duration (ms)",
+                "baseline_ms": "Baseline (ms)",
+                "spike_factor": "Spike Factor"
+              }
+            }
+          }],
+          "description": "Traces with latency significantly higher than baseline"
+        },
+        {
+          "id": 12,
+          "title": "📉 Error Pattern Clustering",
+          "type": "table",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 54},
+          "targets": [{
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "rawSql": "SELECT substring(Body, 1, 80) as error_pattern, count() as occurrences, min(Timestamp) as first_seen, max(Timestamp) as last_seen, count(DISTINCT TraceId) as unique_traces, arrayStringConcat(groupArray(DISTINCT ResourceAttributes['k8s.pod.name']), ', ') as pods FROM otel.otel_logs WHERE ResourceAttributes['service.name'] LIKE '%${service_name}%' AND SeverityText IN ('ERROR', 'FATAL') AND Timestamp >= now() - INTERVAL ${unified_time_range} GROUP BY error_pattern HAVING occurrences >= ${min_error_occurrences} ORDER BY occurrences DESC LIMIT 15",
+            "format": 1
+          }],
+          "transformations": [{
+            "id": "organize",
+            "options": {
+              "renameByName": {
+                "error_pattern": "Error Pattern",
+                "occurrences": "Count",
+                "first_seen": "First Seen",
+                "last_seen": "Last Seen",
+                "unique_traces": "Traces",
+                "pods": "Affected Pods"
+              }
+            }
+          }],
+          "description": "Groups similar errors to identify patterns"
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "service_name",
+            "type": "query",
+            "label": "Service",
+            "datasource": {"type": "grafana-clickhouse-datasource", "uid": "ClickHouse"},
+            "query": "SELECT DISTINCT ResourceAttributes['service.name'] FROM otel.otel_traces WHERE Timestamp >= now() - INTERVAL 24 HOUR LIMIT 100",
+            "current": {"value": ""},
+            "multi": false,
+            "includeAll": false,
+            "refresh": 2
+          },
+          {
+            "name": "unified_time_range",
+            "type": "custom",
+            "label": "Time Range",
+            "options": [
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR", "selected": true},
+              {"text": "6 hours", "value": "6 HOUR"},
+              {"text": "24 hours", "value": "24 HOUR"},
+              {"text": "7 days", "value": "7 DAY"}
+            ],
+            "current": {"text": "1 hour", "value": "1 HOUR"}
+          },
+          {
+            "name": "unified_time_range_seconds",
+            "type": "custom",
+            "label": "Time Range (seconds)",
+            "options": [
+              {"text": "900", "value": "900"},
+              {"text": "3600", "value": "3600", "selected": true},
+              {"text": "21600", "value": "21600"},
+              {"text": "86400", "value": "86400"},
+              {"text": "604800", "value": "604800"}
+            ],
+            "current": {"text": "3600", "value": "3600"}
+          },
+          {
+            "name": "unified_interval",
+            "type": "custom",
+            "label": "Interval",
+            "options": [
+              {"text": "30 seconds", "value": "30 SECOND"},
+              {"text": "1 minute", "value": "1 MINUTE", "selected": true},
+              {"text": "5 minutes", "value": "5 MINUTE"},
+              {"text": "15 minutes", "value": "15 MINUTE"},
+              {"text": "1 hour", "value": "1 HOUR"}
+            ],
+            "current": {"text": "1 minute", "value": "1 MINUTE"}
+          },
+          {
+            "name": "profile_type_unified",
+            "type": "custom",
+            "label": "Profile Type",
+            "options": [
+              {"text": "CPU", "value": "process_cpu:cpu:nanoseconds:cpu:nanoseconds", "selected": true},
+              {"text": "Memory (in-use)", "value": "memory:inuse_space:bytes:space:bytes"},
+              {"text": "Memory (allocations)", "value": "memory:alloc_space:bytes:space:bytes"}
+            ],
+            "current": {"text": "CPU", "value": "process_cpu:cpu:nanoseconds:cpu:nanoseconds"}
+          },
+          {
+            "name": "anomaly_threshold",
+            "type": "custom",
+            "label": "Anomaly Threshold",
+            "options": [
+              {"text": "2x baseline", "value": "2"},
+              {"text": "3x baseline", "value": "3", "selected": true},
+              {"text": "5x baseline", "value": "5"},
+              {"text": "10x baseline", "value": "10"}
+            ],
+            "current": {"text": "3x baseline", "value": "3"}
+          },
+          {
+            "name": "min_error_occurrences",
+            "type": "custom",
+            "label": "Min Error Count",
+            "options": [
+              {"text": "1", "value": "1"},
+              {"text": "5", "value": "5", "selected": true},
+              {"text": "10", "value": "10"},
+              {"text": "20", "value": "20"}
+            ],
+            "current": {"text": "5", "value": "5"}
+          }
+        ]
+      }
+    }

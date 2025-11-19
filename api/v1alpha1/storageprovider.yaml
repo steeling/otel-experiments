@@ -1,0 +1,463 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: storageproviders.monitoring.azure.com
+spec:
+  group: monitoring.azure.com
+  names:
+    kind: StorageProvider
+    plural: storageproviders
+    singular: storageprovider
+    shortNames:
+      - sp
+      - storage
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - type
+              properties:
+                # Storage provider type
+                type:
+                  type: string
+                  enum:
+                    - clickhouse
+                    - mimir
+                    - prometheus
+                    - tempo
+                    - loki
+                    - pyroscope
+                    - datadog
+                    - splunk
+                    - elasticsearch
+                    - custom
+                  description: "Type of storage backend"
+
+                # Set as default storage provider
+                default:
+                  type: boolean
+                  default: false
+                  description: "Set this as the default storage provider for the namespace"
+
+                # ==========================================
+                # Managed Option (Azure-hosted)
+                # ==========================================
+                managed:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: false
+                      description: "Use Azure-managed storage instance"
+
+                    tier:
+                      type: string
+                      enum:
+                        - basic
+                        - standard
+                        - premium
+                      default: standard
+                      description: "Service tier for managed storage"
+
+                    region:
+                      type: string
+                      description: "Azure region for managed storage"
+
+                    retention:
+                      type: string
+                      default: "30d"
+                      description: "Data retention period (e.g., 7d, 30d, 90d, 1y)"
+
+                    highAvailability:
+                      type: boolean
+                      default: false
+                      description: "Enable HA deployment (multi-replica)"
+
+                # ==========================================
+                # BYO Option (User-provided endpoint)
+                # ==========================================
+                endpoint:
+                  type: string
+                  description: "Endpoint URL for BYO storage (e.g., https://clickhouse.example.com:8123)"
+
+                # Database/tenant configuration
+                database:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                      description: "Database/tenant name"
+
+                    schema:
+                      type: string
+                      description: "Schema name (for databases that support it)"
+
+                # Authentication configuration
+                authentication:
+                  type: object
+                  properties:
+                    type:
+                      type: string
+                      enum:
+                        - token
+                        - basic
+                        - mtls
+                        - none
+                      default: basic
+                      description: "Authentication type"
+
+                    # Token-based auth (Datadog, New Relic, etc.)
+                    tokenSecret:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                          default: "token"
+                      description: "Reference to secret containing bearer token"
+
+                    # Basic auth (ClickHouse, Mimir, etc.)
+                    basicAuth:
+                      type: object
+                      properties:
+                        username:
+                          type: string
+                        passwordSecret:
+                          type: object
+                          properties:
+                            name:
+                              type: string
+                            key:
+                              type: string
+                              default: "password"
+
+                # TLS configuration
+                tls:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: true
+                      description: "Enable TLS"
+
+                    insecureSkipVerify:
+                      type: boolean
+                      default: false
+                      description: "Skip TLS certificate verification (not recommended for production)"
+
+                    caCertSecret:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                          default: "ca.crt"
+                      description: "Reference to secret containing CA certificate"
+
+                    clientCertSecret:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        certKey:
+                          type: string
+                          default: "tls.crt"
+                        keyKey:
+                          type: string
+                          default: "tls.key"
+                      description: "Reference to secret containing client certificate and key"
+
+                # Signal type support (what this storage can handle)
+                signals:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - metrics
+                      - logs
+                      - traces
+                      - profiles
+                  description: "Signal types this storage supports"
+
+                # Storage-specific settings
+                settings:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                  description: "Provider-specific configuration settings"
+
+            status:
+              type: object
+              properties:
+                # Connection state
+                state:
+                  type: string
+                  enum:
+                    - ready
+                    - error
+                    - pending
+                    - provisioning
+                  description: "Storage provider state"
+
+                # Last health check time
+                lastHealthCheck:
+                  type: string
+                  format: date-time
+
+                # Health check status
+                healthy:
+                  type: boolean
+
+                # Error message if unhealthy
+                message:
+                  type: string
+
+                # Storage capabilities
+                capabilities:
+                  type: array
+                  items:
+                    type: string
+                  description: "Detected capabilities"
+
+                # Endpoint (for managed instances)
+                endpoint:
+                  type: string
+                  description: "Actual endpoint URL (populated for managed instances)"
+
+                # Storage info
+                storageInfo:
+                  type: object
+                  properties:
+                    version:
+                      type: string
+                    totalSize:
+                      type: string
+                    usedSize:
+                      type: string
+                    retentionPeriod:
+                      type: string
+
+      additionalPrinterColumns:
+        - name: Type
+          type: string
+          jsonPath: .spec.type
+        - name: Managed
+          type: boolean
+          jsonPath: .spec.managed.enabled
+        - name: Endpoint
+          type: string
+          jsonPath: .spec.endpoint
+        - name: State
+          type: string
+          jsonPath: .status.state
+        - name: Healthy
+          type: boolean
+          jsonPath: .status.healthy
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+
+---
+# ==========================================
+# Example: Azure-Managed ClickHouse
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: managed-clickhouse
+  namespace: monitoring
+spec:
+  type: clickhouse
+  default: true
+
+  # Azure-managed option
+  managed:
+    enabled: true
+    tier: standard
+    region: eastus
+    retention: 30d
+    highAvailability: false
+
+  # Will be auto-populated
+  # endpoint: https://clickhouse-abc123.eastus.azure.com:8123
+
+  database:
+    name: otel
+
+  signals:
+    - metrics
+    - logs
+    - traces
+
+---
+# ==========================================
+# Example: BYO ClickHouse
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: my-clickhouse
+  namespace: monitoring
+spec:
+  type: clickhouse
+  default: false
+
+  # User's existing ClickHouse
+  endpoint: https://clickhouse.mycompany.internal:8123
+
+  database:
+    name: observability
+
+  authentication:
+    type: basic
+    basicAuth:
+      username: platform-team
+      passwordSecret:
+        name: clickhouse-credentials
+        key: password
+
+  tls:
+    enabled: true
+    insecureSkipVerify: false
+
+  signals:
+    - metrics
+    - logs
+    - traces
+
+---
+# ==========================================
+# Example: Datadog (BYO)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: datadog
+  namespace: monitoring
+spec:
+  type: datadog
+  default: false
+
+  endpoint: https://api.datadoghq.com
+
+  authentication:
+    type: token
+    tokenSecret:
+      name: datadog-credentials
+      key: api-key
+
+  settings:
+    site: datadoghq.com
+    # Datadog-specific settings
+
+  signals:
+    - metrics
+    - logs
+    - traces
+    - profiles
+
+---
+# ==========================================
+# Example: Prometheus/Mimir
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: mimir
+  namespace: monitoring
+spec:
+  type: mimir
+
+  endpoint: https://mimir.mycompany.internal:9009
+
+  authentication:
+    type: basic
+    basicAuth:
+      username: admin
+      passwordSecret:
+        name: mimir-credentials
+        key: password
+
+  signals:
+    - metrics  # Mimir only stores metrics
+
+---
+# ==========================================
+# Example: Managed Pyroscope (Profiles)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: managed-pyroscope
+  namespace: monitoring
+spec:
+  type: pyroscope
+
+  managed:
+    enabled: true
+    tier: standard
+    region: eastus
+    retention: 15d
+
+  signals:
+    - profiles
+
+---
+# ==========================================
+# Example: Splunk (Enterprise)
+# ==========================================
+apiVersion: monitoring.azure.com/v1alpha1
+kind: StorageProvider
+metadata:
+  name: splunk
+  namespace: monitoring
+spec:
+  type: splunk
+
+  endpoint: https://splunk.mycompany.com:8088
+
+  authentication:
+    type: token
+    tokenSecret:
+      name: splunk-credentials
+      key: hec-token
+
+  settings:
+    index: observability
+    sourcetype: otel
+
+  signals:
+    - logs
+    - traces
+
+---
+# Secret for ClickHouse credentials (example)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: clickhouse-credentials
+  namespace: monitoring
+type: Opaque
+stringData:
+  password: "your-password-here"
+
+---
+# Secret for Datadog credentials (example)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: datadog-credentials
+  namespace: monitoring
+type: Opaque
+stringData:
+  api-key: "your-datadog-api-key"
+  app-key: "your-datadog-app-key"

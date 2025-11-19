@@ -1,0 +1,190 @@
+# Scrape Configs for DaemonSet Collector
+# Node-local metrics and logs - NO API server discovery
+
+---
+# Metrics: Node-local via kubelet (zero API server load)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: daemonset-kubelet-metrics
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: daemonset-collector
+    tier: daemonset
+
+  type: metrics
+  metrics:
+    discovery: kubelet
+    interval: 30s
+
+    kubelet:
+      enabled: true
+      endpoint: https://localhost:10250
+
+      tlsConfig:
+        insecureSkipVerify: false
+        caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+      endpoints:
+        # Container metrics from cAdvisor
+        - type: cadvisor
+          path: /metrics/cadvisor
+          interval: 30s
+
+        # Kubelet's own metrics
+        - type: kubelet
+          path: /metrics
+          interval: 30s
+
+        # Discover and scrape pods on this node
+        - type: pods
+          interval: 30s
+          port: metrics
+
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - sourceLabels: [__meta_kubernetes_node_name]
+          targetLabel: node
+        - targetLabel: discovery_type
+          replacement: kubelet
+
+---
+# Metrics: Annotation-based (prometheus.io/scrape)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: daemonset-annotations-metrics
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: daemonset-collector
+    tier: daemonset
+
+  type: metrics
+  metrics:
+    discovery: annotations
+    interval: 30s
+
+    annotations:
+      scrapeAnnotation: prometheus.io/scrape
+      portAnnotation: prometheus.io/port
+      pathAnnotation: prometheus.io/path
+      schemeAnnotation: prometheus.io/scheme
+
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+          regex: "true"
+          action: keep
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - targetLabel: discovery_type
+          replacement: annotations
+
+---
+# Logs: All pods on this node
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: daemonset-logs
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: daemonset-collector
+    tier: daemonset
+
+  type: logs
+  logs:
+    discovery: pods
+
+    pods:
+      # Collect from all namespaces except kube-system
+      namespaceSelector:
+        matchNames:
+          - default
+          - demo
+          - monitoring
+
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+        - targetLabel: cluster
+          replacement: demo-cluster
+
+      processing:
+        # Parse JSON logs
+        json:
+          enabled: true
+          timeKey: timestamp
+          levelKey: level
+          messageKey: message
+
+        # Drop health check logs
+        drop:
+          - regex: ".*health.*"
+          - regex: ".*probe.*"
+          - regex: ".*DEBUG.*"
+
+        # Multiline support for stack traces
+        multiline:
+          firstLineRegex: "^\\d{4}-\\d{2}-\\d{2}"
+
+---
+# Profiles: Beyla (eBPF-based automatic profiling)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: daemonset-beyla-profiles
+  namespace: monitoring
+spec:
+  collectorRef:
+    name: daemonset-collector
+    tier: daemonset
+
+  type: profiles
+  profiles:
+    discovery: beyla
+    interval: 60s
+
+    beyla:
+      enabled: true
+
+      # Profile pods with this label
+      selector:
+        matchLabels:
+          profile.beyla.io/enabled: "true"
+
+      profileTypes:
+        - cpu
+        - memory
+        - network
+
+      config:
+        languages:
+          - go
+          - python
+          - java
+          - nodejs
+        samplingRate: 100
+        mapSizeKb: 4096
+
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - targetLabel: profiling_type
+          replacement: ebpf
+        - targetLabel: profiler
+          replacement: beyla

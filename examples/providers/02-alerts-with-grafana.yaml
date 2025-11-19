@@ -1,0 +1,238 @@
+# Example Alerts Using Grafana Provider
+# Demonstrates creating alert rules, contact points, and notification policies
+
+---
+# Secret for Slack webhook
+apiVersion: v1
+kind: Secret
+metadata:
+  name: slack-webhooks
+  namespace: monitoring
+type: Opaque
+stringData:
+  team-channel: "https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK"
+
+---
+# Contact Point: Slack notifications
+apiVersion: monitoring.azure.com/v1alpha1
+kind: ContactPoint
+metadata:
+  name: slack-team
+  namespace: monitoring
+spec:
+  # Uses default provider (grafana)
+  # providerRef is optional when using default
+
+  type: slack
+  slack:
+    webhookURLSecret:
+      name: slack-webhooks
+      key: team-channel
+    channel: "#alerts"
+    username: "Azure OTel Alerts"
+    iconEmoji: ":warning:"
+    title: |
+      {{ .Status | toUpper }} - {{ .CommonAnnotations.summary }}
+    text: |
+      *Alert:* {{ .GroupLabels.alertname }}
+      *Service:* {{ .GroupLabels.service }}
+      *Severity:* {{ .CommonLabels.severity }}
+
+      {{ .CommonAnnotations.description }}
+
+      <{{ .CommonAnnotations.dashboard }}|View Dashboard>
+
+---
+# Notification Policy: Route critical alerts to Slack
+apiVersion: monitoring.azure.com/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: team-policy
+  namespace: monitoring
+spec:
+  # Uses default provider (grafana)
+
+  # Group alerts by service and severity
+  groupBy:
+    - service
+    - severity
+
+  # Wait 30s before sending first notification
+  groupWait: 30s
+
+  # Send updates every 5 minutes
+  groupInterval: 5m
+
+  # Repeat notifications every 4 hours
+  repeatInterval: 4h
+
+  # Match critical alerts
+  matchers:
+    - label: severity
+      operator: =
+      value: critical
+
+  # Send to Slack
+  receivers:
+    - contactPointRef:
+        name: slack-team
+
+---
+# Alert Rule: High error rate
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-error-rate
+  namespace: monitoring
+spec:
+  # Explicitly specify Grafana provider (optional when it's default)
+  alertingProviderRef:
+    name: grafana
+
+  # Link to notification policy
+  notificationPolicyRef:
+    name: team-policy
+
+  alert:
+    name: "High Error Rate"
+    severity: critical
+    folder: "azure-otel-alerts"
+
+    # Query ClickHouse for error rate
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    # Alert when error rate > 5%
+    condition:
+      type: threshold
+      operator: gt
+      value: 5.0
+
+    # Must be true for 5 minutes
+    for: 5m
+
+    # Evaluate every minute
+    evaluationInterval: 1m
+
+    annotations:
+      summary: "Error rate is {{ $value }}% for payment-service"
+      description: |
+        Service payment-service has an error rate of {{ $value }}%
+        This exceeds the threshold of 5%.
+
+        Current value: {{ $value }}%
+        Threshold: 5%
+      dashboard: "https://grafana/d/azure-otel-unified?var-service=payment-service"
+      runbook: "https://runbooks.company.com/high-error-rate"
+
+    labels:
+      team: payments
+      severity: critical
+      signal_type: traces
+      service: payment-service
+      environment: production
+
+---
+# Alert Rule: High P95 latency
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-latency
+  namespace: monitoring
+spec:
+  alertingProviderRef:
+    name: grafana
+
+  notificationPolicyRef:
+    name: team-policy
+
+  alert:
+    name: "High P95 Latency"
+    severity: warning
+    folder: "azure-otel-alerts"
+
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT quantile(0.95)(Duration) / 1000000 as p95_ms
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND ParentSpanId = ''
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    condition:
+      type: threshold
+      operator: gt
+      value: 1000  # 1 second
+
+    for: 10m
+    evaluationInterval: 1m
+
+    annotations:
+      summary: "P95 latency is {{ $value }}ms"
+      description: "Service is experiencing high latency"
+      dashboard: "https://grafana/d/azure-otel-unified?var-service=payment-service"
+
+    labels:
+      team: payments
+      severity: warning
+      signal_type: traces
+      service: payment-service
+
+---
+# Alert Rule: Database errors from logs
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: database-errors
+  namespace: monitoring
+spec:
+  alertingProviderRef:
+    name: grafana
+
+  notificationPolicyRef:
+    name: team-policy
+
+  alert:
+    name: "Database Connection Errors"
+    severity: critical
+    folder: "azure-otel-alerts"
+
+    datasource:
+      type: clickhouse
+      storageRef:
+        name: clickhouse-demo
+    query: |
+      SELECT count() as error_count
+      FROM otel.otel_logs
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND SeverityText IN ('ERROR', 'FATAL')
+        AND Body LIKE '%database%connection%'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    condition:
+      type: threshold
+      operator: gt
+      value: 10
+
+    for: 5m
+    evaluationInterval: 1m
+
+    annotations:
+      summary: "{{ $value }} database errors detected"
+      description: "Multiple database connection errors detected in logs"
+
+    labels:
+      team: payments
+      severity: critical
+      signal_type: logs
+      service: payment-service

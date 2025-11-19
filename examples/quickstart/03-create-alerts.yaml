@@ -1,0 +1,287 @@
+# ==========================================
+# Step 3: Create Alert Rules
+# ==========================================
+# Define what to alert on
+
+---
+# Alert: High Error Rate (Critical)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-error-rate
+  namespace: monitoring
+spec:
+  # Uses default storage and alerting providers
+  # storageProviderRef:
+  #   name: managed-clickhouse  # Optional - uses default
+  # alertingProviderRef:
+  #   name: managed-grafana  # Optional - uses default
+
+  # Link to notification policy
+  notificationPolicyRef:
+    name: critical-sla
+
+  alert:
+    name: "High Error Rate"
+    severity: critical
+
+    # Query ClickHouse for error rate
+    datasource:
+      type: clickhouse
+      # Auto-discovers from default StorageProvider
+      # No manual datasource configuration needed!
+
+    query: |
+      SELECT countIf(StatusCode = 'STATUS_CODE_ERROR') * 100.0 / count() as error_rate
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    # Alert when error rate > 5%
+    condition:
+      type: threshold
+      operator: gt
+      value: 5.0
+
+    # Must be true for 5 minutes before alerting
+    for: 5m
+
+    # Evaluate every minute
+    evaluationInterval: 1m
+
+    annotations:
+      summary: "Payment service error rate is {{ $value }}%"
+      description: |
+        The payment-service has an error rate of {{ $value }}%,
+        which exceeds the 5% threshold.
+
+        This may indicate:
+        - Database connection issues
+        - Downstream service failures
+        - Invalid input from clients
+
+        **Action required:** Investigate immediately
+      dashboard: "https://grafana/d/unified-observability?var-service=payment-service"
+      runbook: "https://runbooks.company.com/high-error-rate"
+
+    labels:
+      team: payments
+      severity: critical
+      signal_type: traces
+      service: payment-service
+      environment: production
+
+---
+# Alert: High P95 Latency (Warning)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-latency
+  namespace: monitoring
+spec:
+  notificationPolicyRef:
+    name: critical-sla
+
+  alert:
+    name: "High P95 Latency"
+    severity: warning
+
+    datasource:
+      type: clickhouse
+
+    query: |
+      SELECT quantile(0.95)(Duration) / 1000000 as p95_ms
+      FROM otel.otel_traces
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND ParentSpanId = ''  -- Root spans only
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    condition:
+      type: threshold
+      operator: gt
+      value: 1000  # 1 second
+
+    for: 10m
+    evaluationInterval: 1m
+
+    annotations:
+      summary: "Payment service P95 latency is {{ $value }}ms"
+      description: |
+        The payment-service is experiencing high latency.
+        P95 latency is {{ $value }}ms, exceeding the 1000ms SLA.
+
+        Check for:
+        - Database query performance
+        - External API timeouts
+        - Resource constraints (CPU/memory)
+      dashboard: "https://grafana/d/unified-observability?var-service=payment-service"
+
+    labels:
+      team: payments
+      severity: warning
+      signal_type: traces
+      service: payment-service
+
+---
+# Alert: Database Connection Errors (Critical)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: database-errors
+  namespace: monitoring
+spec:
+  notificationPolicyRef:
+    name: critical-sla
+
+  alert:
+    name: "Database Connection Errors"
+    severity: critical
+
+    datasource:
+      type: clickhouse
+
+    # Query logs for database errors
+    query: |
+      SELECT count() as error_count
+      FROM otel.otel_logs
+      WHERE ResourceAttributes['service.name'] = 'payment-service'
+        AND SeverityText IN ('ERROR', 'FATAL')
+        AND Body LIKE '%database%connection%'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    condition:
+      type: threshold
+      operator: gt
+      value: 10
+
+    for: 5m
+    evaluationInterval: 1m
+
+    annotations:
+      summary: "{{ $value }} database connection errors detected"
+      description: |
+        Multiple database connection errors detected in logs.
+
+        This typically indicates:
+        - Database is down or unreachable
+        - Connection pool exhausted
+        - Network issues between app and database
+
+        **Immediate action required**
+      dashboard: "https://grafana/d/logs-explorer?var-service=payment-service&var-level=ERROR"
+
+    labels:
+      team: payments
+      severity: critical
+      signal_type: logs
+      service: payment-service
+
+---
+# Alert: Pod Crash Loop (Critical)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: pod-crashes
+  namespace: monitoring
+spec:
+  notificationPolicyRef:
+    name: critical-sla
+
+  alert:
+    name: "Pod Crash Loop Detected"
+    severity: critical
+
+    datasource:
+      type: clickhouse
+
+    query: |
+      SELECT count() as restart_count
+      FROM otel.otel_logs
+      WHERE ResourceAttributes['k8s.container.restart_count'] > 3
+        AND Timestamp >= now() - INTERVAL 10 MINUTE
+
+    condition:
+      type: threshold
+      operator: gt
+      value: 0
+
+    for: 5m
+    evaluationInterval: 2m
+
+    annotations:
+      summary: "Pods are crash looping"
+      description: |
+        One or more pods are in a crash loop (>3 restarts).
+
+        Common causes:
+        - Application startup failures
+        - OOMKilled (out of memory)
+        - Missing dependencies/config
+        - Liveness probe failures
+      dashboard: "https://grafana/d/kubernetes-pods"
+
+    labels:
+      team: platform
+      severity: critical
+      signal_type: logs
+      environment: production
+
+---
+# Alert: High Memory Usage (Warning)
+apiVersion: monitoring.azure.com/v1alpha1
+kind: AlertRule
+metadata:
+  name: high-memory
+  namespace: monitoring
+spec:
+  notificationPolicyRef:
+    name: critical-sla
+
+  alert:
+    name: "High Memory Usage"
+    severity: warning
+
+    datasource:
+      type: clickhouse
+
+    query: |
+      SELECT avg(Value) * 100 as memory_percent
+      FROM otel.otel_metrics_gauge
+      WHERE MetricName = 'container.memory.usage.percent'
+        AND ResourceAttributes['service.name'] = 'payment-service'
+        AND Timestamp >= now() - INTERVAL 5 MINUTE
+
+    condition:
+      type: threshold
+      operator: gt
+      value: 80  # 80% memory usage
+
+    for: 15m
+    evaluationInterval: 2m
+
+    annotations:
+      summary: "Memory usage at {{ $value }}%"
+      description: |
+        Memory usage is high and may lead to OOMKilled.
+
+        Actions:
+        - Check for memory leaks
+        - Review memory limits
+        - Consider horizontal scaling
+      dashboard: "https://grafana/d/metrics-explorer?var-service=payment-service"
+
+    labels:
+      team: payments
+      severity: warning
+      signal_type: metrics
+      service: payment-service
+
+# Platform creates these in Grafana automatically:
+# ✓ Alert rules configured with correct datasources
+# ✓ Evaluation schedules setup
+# ✓ Notification routing connected
+# ✓ All queries validated against ClickHouse schema
+
+# Check status:
+# kubectl get alertrule
+# kubectl describe alertrule high-error-rate
